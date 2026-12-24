@@ -11,7 +11,7 @@ on:
         type: string
         default: ''
       windows_x64_only:
-        description: 仅构建 Windows x64（关闭后按下方平台勾选，含 Windows ARM64）
+        description: 仅构建 Windows x64（开启时忽略下方所有勾选）
         type: boolean
         default: true
       enable_android:
@@ -21,7 +21,7 @@ on:
       enable_windows:
         description: Windows x64 / ARM64 MSIX / MSI / EXE 安装包
         type: boolean
-        default: true
+        default: false
       enable_macos:
         description: macOS arm64 / Intel x64 DMG 安装文件
         type: boolean
@@ -136,14 +136,13 @@ jobs:
         shell: pwsh
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
-          # 仅在 workflow_call 外默认限定为 Windows x64；关闭 windows_x64_only 后按下方平台勾选构建。
-          BUILD_TARGETS: ${{ inputs.build_targets || (github.event_name != 'workflow_call' && inputs.windows_x64_only != false && '["windows-x64"]' || '') }}
-          # Push/PR 与手动触发默认仅构建 Windows；需要其他平台时在手动触发页面勾选。
-          ENABLE_ANDROID: ${{ inputs.enable_android == true }}
-          ENABLE_WINDOWS: ${{ !contains(toJSON(inputs), '"enable_windows"') || inputs.enable_windows }}
-          ENABLE_MACOS: ${{ inputs.enable_macos == true }}
-          ENABLE_IOS: ${{ inputs.enable_ios == true }}
-          ENABLE_LINUX: ${{ inputs.enable_linux == true }}
+          # 使用 toJSON 严格区分 null / false / true，避免 GitHub Actions 将 null 与 false 等价强转。
+          BUILD_TARGETS: ${{ inputs.build_targets || (github.event_name != 'workflow_call' && toJSON(inputs.windows_x64_only) != 'false' && toJSON(inputs.windows_x64_only) != '"false"' && '["windows-x64"]' || '') }}
+          ENABLE_ANDROID: ${{ toJSON(inputs.enable_android) == 'true' || toJSON(inputs.enable_android) == '"true"' }}
+          ENABLE_WINDOWS: ${{ (github.event_name != 'workflow_call' && toJSON(inputs.windows_x64_only) != 'false' && toJSON(inputs.windows_x64_only) != '"false"') || toJSON(inputs.enable_windows) == 'true' || toJSON(inputs.enable_windows) == '"true"' }}
+          ENABLE_MACOS: ${{ toJSON(inputs.enable_macos) == 'true' || toJSON(inputs.enable_macos) == '"true"' }}
+          ENABLE_IOS: ${{ toJSON(inputs.enable_ios) == 'true' || toJSON(inputs.enable_ios) == '"true"' }}
+          ENABLE_LINUX: ${{ toJSON(inputs.enable_linux) == 'true' || toJSON(inputs.enable_linux) == '"true"' }}
         run: ./tool/ci-build-plan.ps1
 
   lint:
