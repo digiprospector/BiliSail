@@ -10,10 +10,14 @@ on:
         description: '版本 x.y.z+N（留空使用 pubspec.yaml）'
         type: string
         default: ''
+      windows_x64_only:
+        description: 仅构建 Windows x64（关闭后按下方平台勾选，含 Windows ARM64）
+        type: boolean
+        default: true
       enable_android:
         description: Android arm64 / ARMv7 APK
         type: boolean
-        default: true
+        default: false
       enable_windows:
         description: Windows x64 / ARM64 MSIX / MSI / EXE 安装包
         type: boolean
@@ -21,15 +25,15 @@ on:
       enable_macos:
         description: macOS arm64 / Intel x64 DMG 安装文件
         type: boolean
-        default: true
+        default: false
       enable_ios:
         description: iOS arm64 unsigned IPA
         type: boolean
-        default: true
+        default: false
       enable_linux:
         description: Linux x64 Flatpak / AppImage / DEB
         type: boolean
-        default: true
+        default: false
   workflow_call:
     inputs:
       version:
@@ -132,13 +136,14 @@ jobs:
         shell: pwsh
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
-          BUILD_TARGETS: ${{ inputs.build_targets }}
-          # Push/PR has no inputs; a reusable caller can explicitly pass false.
-          ENABLE_ANDROID: ${{ !contains(toJSON(inputs), '"enable_android"') || inputs.enable_android }}
+          # 仅在 workflow_call 外默认限定为 Windows x64；关闭 windows_x64_only 后按下方平台勾选构建。
+          BUILD_TARGETS: ${{ inputs.build_targets || (github.event_name != 'workflow_call' && inputs.windows_x64_only != false && '["windows-x64"]' || '') }}
+          # Push/PR 与手动触发默认仅构建 Windows；需要其他平台时在手动触发页面勾选。
+          ENABLE_ANDROID: ${{ inputs.enable_android == true }}
           ENABLE_WINDOWS: ${{ !contains(toJSON(inputs), '"enable_windows"') || inputs.enable_windows }}
-          ENABLE_MACOS: ${{ !contains(toJSON(inputs), '"enable_macos"') || inputs.enable_macos }}
-          ENABLE_IOS: ${{ !contains(toJSON(inputs), '"enable_ios"') || inputs.enable_ios }}
-          ENABLE_LINUX: ${{ !contains(toJSON(inputs), '"enable_linux"') || inputs.enable_linux }}
+          ENABLE_MACOS: ${{ inputs.enable_macos == true }}
+          ENABLE_IOS: ${{ inputs.enable_ios == true }}
+          ENABLE_LINUX: ${{ inputs.enable_linux == true }}
         run: ./tool/ci-build-plan.ps1
 
   lint:
