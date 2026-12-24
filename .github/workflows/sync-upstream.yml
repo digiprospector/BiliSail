@@ -1,0 +1,120 @@
+name: Sync upstream and trigger Windows x64 release
+
+on:
+  schedule:
+    # 每天 UTC 02:00（北京时间 10:00）检查上游更新与新版本。
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: '忽略已存在校验，强制对当前上游最新 Release 触发一次构建'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge upstream and check release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      UPSTREAM_REPO: CKopoer/BiliSail
+      UPSTREAM_BRANCH: master
+      TARGET_BRANCH: master
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          # 若上游改了 .github/workflows/，内置 GITHUB_TOKEN 会被拒绝推送；
+          # 可选配置含 repo + workflow 权限的 UPSTREAM_SYNC_TOKEN Secret。
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - name: Merge upstream branch
+        id: merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream "$UPSTREAM_BRANCH" --no-tags
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+            echo "Already up to date with upstream/${UPSTREAM_BRANCH}."
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+          else
+            if ! git merge --no-edit "upstream/${UPSTREAM_BRANCH}"; then
+              git merge --abort || true
+              echo "::error::合并 upstream/${UPSTREAM_BRANCH} 时发生冲突，已中止合并且未推送，请手动解决冲突。"
+              exit 1
+            fi
+            git push origin "HEAD:${TARGET_BRANCH}"
+            echo "Merged upstream/${UPSTREAM_BRANCH} and pushed to origin/${TARGET_BRANCH}."
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check upstream release and trigger Windows x64 build
+        id: release
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          UPSTREAM_REPO: ${{ env.UPSTREAM_REPO }}
+          FORCE_RELEASE: ${{ toJSON(inputs.force_release) == 'true' }}
+        with:
+          script: |
+            const [owner, repo] = process.env.UPSTREAM_REPO.split('/');
+            const upstreamReleases = await github.rest.repos.listReleases({
+              owner,
+              repo,
+              per_page: 10,
+            });
+            const candidates = upstreamReleases.data.filter((r) => !r.draft);
+            if (!candidates.length) {
+              core.info('上游没有非草稿 Release，跳过发布。');
+              return;
+            }
+            candidates.sort((a, b) =>
+              Date.parse(b.published_at || b.created_at) - Date.parse(a.published_at || a.created_at) || b.id - a.id
+            );
+            const latest = candidates[0];
+            const tag = latest.tag_name;
+            const rawVersion = tag.startsWith('v') ? tag.slice(1) : tag;
+            const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\+(0|[1-9]\d*)$/;
+            const version = versionPattern.test(rawVersion) ? rawVersion : '';
+
+            let exists = false;
+            try {
+              await github.rest.repos.getReleaseByTag({
+                ...context.repo,
+                tag,
+              });
+              exists = true;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
+            const force = process.env.FORCE_RELEASE === 'true';
+            if (exists && !force) {
+              core.info(`本仓库已存在 Release ${tag}，跳过构建。`);
+              return;
+            }
+
+            core.info(`检测到待构建的上游版本：${tag}（version=${version || 'auto'}, prerelease=${latest.prerelease}）。`);
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo,
+              workflow_id: 'release-windows-x64.yml',
+              ref: 'master',
+              inputs: {
+                release_tag: tag,
+                version,
+                prerelease: String(Boolean(latest.prerelease)),
+                upstream_url: latest.html_url || '',
+              },
+            });
+            core.info(`已触发 release-windows-x64.yml（ref=master, tag=${tag}）。`);

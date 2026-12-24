@@ -1,0 +1,105 @@
+name: Release Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag（留空使用 v<version>）'
+        type: string
+        required: false
+        default: ''
+      version:
+        description: '版本 x.y.z+N（留空使用 pubspec.yaml）'
+        type: string
+        required: false
+        default: ''
+      prerelease:
+        description: '标记为 prerelease'
+        type: boolean
+        default: true
+      upstream_url:
+        description: '上游 Release 链接（可选，用于写入发布说明）'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-windows-x64-${{ inputs.release_tag || inputs.version || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ inputs.version }}
+      build_targets: '["windows-x64"]'
+      enable_android: false
+      enable_windows: true
+      enable_macos: false
+      enable_ios: false
+      enable_linux: false
+    secrets:
+      MSIX_CERTIFICATE_BASE64: ${{ secrets.MSIX_CERTIFICATE_BASE64 }}
+      MSIX_CERTIFICATE_PASSWORD: ${{ secrets.MSIX_CERTIFICATE_PASSWORD }}
+
+  publish:
+    name: Publish Windows x64 release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download Windows x64 packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: BiliSail-windows-x64-${{ needs.build.outputs.version }}-packages
+          path: release-assets
+      - name: Create GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_VERSION: ${{ needs.build.outputs.version }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+          UPSTREAM_URL: ${{ inputs.upstream_url }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:BUILD_VERSION.Trim()
+          $tag = if ($env:INPUT_TAG.Trim()) { $env:INPUT_TAG.Trim() } else { "v$version" }
+          $existing = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" --jq '.tag_name' 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existing -eq $tag) {
+            Write-Host "Release $tag already exists; skipping."
+            exit 0
+          }
+          $assets = @(Get-ChildItem release-assets -File | ForEach-Object { $_.FullName })
+          if (!$assets.Count) { throw 'No Windows x64 release assets were downloaded.' }
+          $upstreamLine = if ($env:UPSTREAM_URL.Trim()) { "`n- 上游版本：$($env:UPSTREAM_URL.Trim())" } else { '' }
+          $notes = @"
+          BiliSail（哔帆）$version Windows x64 自动构建。
+
+          - 源码提交：$env:GITHUB_SHA$upstreamLine
+          - 仅包含 Windows x64 安装包（MSIX / MSI / EXE）、校验文件、构建信息与第三方说明。
+          - 未配置专用签名证书时使用自签名预览证书，安装 MSIX 前需先信任包旁的 .cer。
+          "@
+          $notes | Set-Content release-notes.md -Encoding utf8
+          $flags = @()
+          if ($env:IS_PRERELEASE -eq 'true') { $flags += '--prerelease' }
+          gh release create $tag @assets THIRD_PARTY_NOTICES.md `
+            --repo $env:GITHUB_REPOSITORY `
+            --target $env:GITHUB_SHA `
+            --title "BiliSail $tag (Windows x64)" `
+            --notes-file release-notes.md `
+            @flags
+          if ($LASTEXITCODE -ne 0) { throw "Creating release $tag failed." }
