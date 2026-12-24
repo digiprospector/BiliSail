@@ -29,6 +29,7 @@ import 'card_hover_preview.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/services.dart';
 
 import '../../domain/video.dart';
 
@@ -71,6 +72,7 @@ enum VideoCardMenuAction {
   notInterestedInUploader,
   watchLater,
   cancelWatchLater,
+  copyBvid,
   removeWatchLater,
   removeHistory,
   removeFavorite,
@@ -232,14 +234,23 @@ final class _VideoCardState extends State<VideoCard> {
     final action = interactions.isAdded(widget.video.id)
         ? VideoCardMenuAction.cancelWatchLater
         : VideoCardMenuAction.watchLater;
+    // 原地替换稍后再看动作，保留其后菜单项（如复制 BV 号）的顺序。
+    final actions = <VideoCardMenuAction>[];
+    var inserted = false;
+    for (final existing in menu?.actions ?? const <VideoCardMenuAction>[]) {
+      if (existing == VideoCardMenuAction.watchLater ||
+          existing == VideoCardMenuAction.cancelWatchLater) {
+        if (!inserted) {
+          actions.add(action);
+          inserted = true;
+        }
+      } else {
+        actions.add(existing);
+      }
+    }
+    if (!inserted) actions.add(action);
     return VideoCardMenu(
-      actions: [
-        for (final existing in menu?.actions ?? <VideoCardMenuAction>[])
-          if (existing != VideoCardMenuAction.watchLater &&
-              existing != VideoCardMenuAction.cancelWatchLater)
-            existing,
-        action,
-      ],
+      actions: actions,
       busy:
           menu?.busy == true || interactions.isWatchLaterBusy(widget.video.id),
       onSelected: menu?.onSelected,
@@ -693,6 +704,8 @@ final class _VideoCardState extends State<VideoCard> {
       await _addWatchLater();
     } else if (selected == VideoCardMenuAction.cancelWatchLater) {
       await _addWatchLater(remove: true);
+    } else if (selected == VideoCardMenuAction.copyBvid) {
+      await _copyBvid();
     } else {
       widget.menu?.onSelected?.call(selected);
     }
@@ -759,6 +772,7 @@ final class _VideoCardState extends State<VideoCard> {
     VideoCardMenuAction.notInterestedInUploader => Icons.person_off_outlined,
     VideoCardMenuAction.watchLater => Icons.watch_later_outlined,
     VideoCardMenuAction.cancelWatchLater => Icons.watch_later_outlined,
+    VideoCardMenuAction.copyBvid => Icons.copy_outlined,
     VideoCardMenuAction.removeWatchLater ||
     VideoCardMenuAction.removeFavorite ||
     VideoCardMenuAction.removeHistory => Icons.delete_outline,
@@ -769,10 +783,37 @@ final class _VideoCardState extends State<VideoCard> {
     VideoCardMenuAction.notInterestedInUploader => '不想看此 UP 主',
     VideoCardMenuAction.watchLater => '稍后再看',
     VideoCardMenuAction.cancelWatchLater => '取消稍后再看',
+    VideoCardMenuAction.copyBvid => '复制 BV 号',
     VideoCardMenuAction.removeWatchLater => '取消稍后再看',
     VideoCardMenuAction.removeHistory => '删除记录',
     VideoCardMenuAction.removeFavorite => '取消收藏',
   };
+
+  Future<void> _copyBvid() async {
+    final id = widget.video.id;
+    if (!id.isValid || !WorkspaceActivity.isActive(context)) return;
+    final generation = _addGeneration;
+    final interactions = _interactions;
+    var message = '已复制 BV 号';
+    try {
+      await Clipboard.setData(ClipboardData(text: id.value))
+          .timeout(const Duration(seconds: 3));
+    } on PlatformException {
+      message = '复制失败，请重试';
+    } on MissingPluginException {
+      message = '复制失败，请重试';
+    } on TimeoutException {
+      message = '复制失败，请重试';
+    }
+    if (!mounted ||
+        generation != _addGeneration ||
+        interactions != _interactions ||
+        widget.video.id != id ||
+        !WorkspaceActivity.isActive(context)) {
+      return;
+    }
+    VideoCardInteractionScope.maybeOf(context)?.onNotice(context, message);
+  }
 
   Future<void> _addWatchLater({bool remove = false}) async {
     if (!WorkspaceActivity.isActive(context)) return;

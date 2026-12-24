@@ -629,6 +629,16 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(_button, findsOneWidget);
+      await tester.tap(_button);
+      await tester.pumpAndSettle();
+      expect(find.text('稍后再看'), findsOneWidget);
+      expect(find.text('复制 BV 号'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('复制 BV 号')).dy,
+        greaterThan(tester.getTopLeft(find.text('稍后再看')).dy),
+      );
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
       await tester.pumpWidget(
         ProviderScope(
           overrides: [feedRepositoryProvider.overrideWithValue(repository)],
@@ -640,6 +650,77 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(_button, findsNothing);
+    },
+  );
+  testWidgets(
+    'copy bvid stays below watch later toggle and writes clipboard',
+    (tester) async {
+      _setWindow(tester, const Size(390, 700));
+      String? copied;
+      var failCopy = false;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            if (failCopy) throw PlatformException(code: 'unavailable');
+            copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final operations = _ToggleOperations();
+      final selected = <VideoCardMenuAction>[];
+      final notices = <String>[];
+      var opens = 0;
+      await tester.pumpWidget(
+        _card(
+          VideoCardMenu(
+            actions: const [
+              VideoCardMenuAction.notInterested,
+              VideoCardMenuAction.watchLater,
+              VideoCardMenuAction.copyBvid,
+            ],
+            onSelected: selected.add,
+          ),
+          platform: TargetPlatform.android,
+          operations: operations,
+          open: () => opens++,
+          notices: notices.add,
+        ),
+      );
+      await tester.tap(_button);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.text('复制 BV 号')).dy,
+        greaterThan(tester.getTopLeft(find.text('稍后再看')).dy),
+      );
+      await tester.tap(find.text('复制 BV 号'));
+      await tester.pumpAndSettle();
+      expect(copied, _video.id.value);
+      expect(notices, ['已复制 BV 号']);
+      expect(selected, isEmpty);
+      expect(opens, 0);
+
+      // 已在稍后再看列表中时，复制 BV 号仍位于取消稍后再看下方。
+      operations.added = true;
+      failCopy = true;
+      await tester.tap(_button);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.text('复制 BV 号')).dy,
+        greaterThan(tester.getTopLeft(find.text('取消稍后再看')).dy),
+      );
+      await tester.tap(find.text('复制 BV 号'));
+      await tester.pumpAndSettle();
+      expect(notices, ['已复制 BV 号', '复制失败，请重试']);
+      expect(opens, 0);
+      expect(tester.takeException(), isNull);
     },
   );
   testWidgets(

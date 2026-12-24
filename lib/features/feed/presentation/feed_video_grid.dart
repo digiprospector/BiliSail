@@ -306,7 +306,10 @@ final class _FeedVideoCardState extends ConsumerState<_FeedVideoCard> {
                 VideoCardMenuAction.notInterested,
                 if (recommendation?.supportsUploaderFeedback == true)
                   VideoCardMenuAction.notInterestedInUploader,
-                if (widget.video.id.isValid) VideoCardMenuAction.watchLater,
+                if (widget.video.id.isValid) ...[
+                  VideoCardMenuAction.watchLater,
+                  VideoCardMenuAction.copyBvid,
+                ],
               ],
               busy: feedback.busy,
               // Read current callbacks and data, even after a parent update
