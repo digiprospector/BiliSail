@@ -248,7 +248,13 @@ final class _VideoCardState extends State<VideoCard> {
         actions.add(existing);
       }
     }
-    if (!inserted) actions.add(action);
+    if (!inserted) {
+      actions.add(action);
+      // 自动补充稍后再看的卡片（如视频动态）同步在下方提供复制 BV 号。
+      if (!actions.contains(VideoCardMenuAction.copyBvid)) {
+        actions.add(VideoCardMenuAction.copyBvid);
+      }
+    }
     return VideoCardMenu(
       actions: actions,
       busy:

@@ -722,6 +722,102 @@ void main() {
     expect(opens, 0);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('cards without explicit menu expose copy bvid below watch later', (
+    tester,
+  ) async {
+    _setWindow(tester, const Size(1000, 700));
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final operations = _ToggleOperations();
+    final notices = <String>[];
+    var opens = 0;
+    await tester.pumpWidget(
+      _card(
+        null,
+        platform: TargetPlatform.android,
+        operations: operations,
+        open: () => opens++,
+        notices: notices.add,
+      ),
+    );
+    await tester.tap(_button);
+    await tester.pumpAndSettle();
+    expect(find.text('稍后再看'), findsOneWidget);
+    expect(find.text('复制 BV 号'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('复制 BV 号')).dy,
+      greaterThan(tester.getTopLeft(find.text('稍后再看')).dy),
+    );
+    await tester.tap(find.text('复制 BV 号'));
+    await tester.pumpAndSettle();
+    expect(copied, _video.id.value);
+    expect(notices, ['已复制 BV 号']);
+    expect(opens, 0);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'cards without explicit menu expose copy bvid below watch later',
+    (tester) async {
+      _setWindow(tester, const Size(1000, 700));
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied =
+                (call.arguments as Map<Object?, Object?>)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final operations = _ToggleOperations();
+      final notices = <String>[];
+      var opens = 0;
+      await tester.pumpWidget(
+        _card(
+          null,
+          platform: TargetPlatform.android,
+          operations: operations,
+          open: () => opens++,
+          notices: notices.add,
+        ),
+      );
+      await tester.tap(_button);
+      await tester.pumpAndSettle();
+      expect(find.text('稍后再看'), findsOneWidget);
+      expect(find.text('复制 BV 号'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('复制 BV 号')).dy,
+        greaterThan(tester.getTopLeft(find.text('稍后再看')).dy),
+      );
+      await tester.tap(find.text('复制 BV 号'));
+      await tester.pumpAndSettle();
+      expect(copied, _video.id.value);
+      expect(notices, ['已复制 BV 号']);
+      expect(opens, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'watch-later includes delete for unavailable videos and favorites have no new menu',
     (tester) async {
