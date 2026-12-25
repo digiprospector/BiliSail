@@ -2,8 +2,8 @@ name: Sync upstream and trigger Windows x64 release
 
 on:
   schedule:
-    # 每天 UTC 02:00（北京时间 10:00）检查上游更新与新版本。
-    - cron: '0 2 * * *'
+    # 每天 UTC 03:23 和 15:23（北京时间 11:23 和 23:23）检查，避开整点调度高峰。
+    - cron: '23 3,15 * * *'
   workflow_dispatch:
     inputs:
       force_release:
