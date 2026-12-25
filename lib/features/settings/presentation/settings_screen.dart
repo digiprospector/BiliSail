@@ -11,6 +11,7 @@ import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../shared/ui/android_audio_output_settings.dart';
+import '../../../shared/ui/mobile_mini_player_settings.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/danmaku_settings_controls.dart';
@@ -1154,6 +1155,10 @@ final class _SettingsCategoryPageState
         controller.setBackgroundPlayback,
         '允许移动端在后台继续播放；关闭后切到后台自动暂停，回到前台后需手动继续',
       ),
+      MobileMiniPlayerSettings(
+        settings: s,
+        onUpdate: (change) => _save(() => controller.update(change)),
+      ),
       if (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS)
         _toggle(
@@ -1474,6 +1479,14 @@ final class _SettingsCategoryPageState
           SwipeVolumeTarget.system: '系统音量',
           SwipeVolumeTarget.player: '应用内播放音量',
         }, controller.setSwipeVolumeTarget),
+    ]),
+    SettingsGroup('视频互动', [
+      _toggle(
+        '快速收藏',
+        s.quickFavorite,
+        controller.setQuickFavorite,
+        '开启后，点按「收藏」会保存到默认收藏夹，长按「收藏」或点按「已收藏」可选择收藏夹。关闭后，每次点按都打开选择框。',
+      ),
     ]),
     SettingsGroup('播放页信息', [
       _toggle(

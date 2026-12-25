@@ -34,6 +34,18 @@ bool workspaceHeaderVisibleForPlatform(TargetPlatform platform) =>
 bool get workspaceHeaderVisible =>
     workspaceHeaderVisibleForPlatform(defaultTargetPlatform);
 
+MobileMiniPlayerMode mobileMiniPlayerModeForPlatform(TargetPlatform platform) =>
+    platform == TargetPlatform.android
+    ? MobileMiniPlayerMode.system
+    : MobileMiniPlayerMode.inApp;
+
+bool quickFavoriteForPlatform(
+  TargetPlatform platform, {
+  bool television = false,
+}) =>
+    platform == TargetPlatform.iOS ||
+    (platform == TargetPlatform.android && !television);
+
 bool highEnergyProgressEnabledForPlatform(TargetPlatform platform) =>
     platform == TargetPlatform.windows || platform == TargetPlatform.macOS;
 
