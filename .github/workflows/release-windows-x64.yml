@@ -69,7 +69,8 @@ jobs:
       - name: Create GitHub release
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          # 优先使用已配置写权限的 UPSTREAM_SYNC_TOKEN，避免被 bot 触发时的令牌权限限制。
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
           BUILD_VERSION: ${{ needs.build.outputs.version }}
           INPUT_TAG: ${{ inputs.release_tag }}
           IS_PRERELEASE: ${{ inputs.prerelease }}
