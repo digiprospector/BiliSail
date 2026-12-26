@@ -1,6 +1,7 @@
 import '../../support/material_tooltip_finder.dart';
 
 import 'package:bilisail/domain/dynamic_post.dart';
+import 'package:bilisail/shared/ui/app_transitions.dart';
 import 'package:bilisail/shared/ui/dynamic_post_card.dart';
 import 'package:bilisail/shared/ui/dynamic_post_text.dart';
 import 'package:material_ui/material_ui.dart';
@@ -72,6 +73,11 @@ void main() {
     await tester.tap(find.text('展开全文'));
     await tester.pump();
     expect(tester.getSize(body()).height, greaterThan(before));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(
+      tester.getSize(find.byType(DisclosureText)).height,
+      inExclusiveRange(before, tester.getSize(body()).height),
+    );
     expect(
       tester.renderObject<RenderParagraph>(body()).didExceedMaxLines,
       isFalse,
@@ -79,6 +85,8 @@ void main() {
     await tester.tap(find.text('收起'));
     await tester.pump();
     expect(tester.getSize(body()).height, before);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(DisclosureText)).height, before);
   });
 
   testWidgets(

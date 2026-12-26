@@ -2249,6 +2249,9 @@ void main() {
       final owner = tester.state(find.byType(_PlayerProbe));
       expect(find.text('正在加载直播间…'), findsOneWidget);
       gate.completeError(const AppFailure(AppFailureKind.network, '详情暂不可用'));
+      // Complete the request before pumping the first error frame. An instant
+      // failure need not have an active spinner scheduling frames.
+      await tester.idle();
       await tester.pump();
       expect(find.text('详情暂不可用'), findsOneWidget);
       expect(tester.state(find.byType(_PlayerProbe)), same(owner));

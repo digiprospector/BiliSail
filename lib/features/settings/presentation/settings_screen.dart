@@ -223,20 +223,23 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             children: [
               if (back != null && !integrated) BackButton(onPressed: back),
               Expanded(
-                child: ContentTransition(
-                  identity: showCategory ? _category.directoryEntry : null,
-                  motion: ContentMotion.label,
-                  child: Text(
-                    showCategory
-                        ? _category.directoryLabel
-                        : integrated
-                        ? '全部分类'
-                        : '设置',
-                    key: const ValueKey('settings-page-title'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                child: ContentTransition.arrival(
+                  part: ArrivalPart.header,
+                  child: ContentTransition(
+                    identity: showCategory ? _category.directoryEntry : null,
+                    motion: ContentMotion.label,
+                    child: Text(
+                      showCategory
+                          ? _category.directoryLabel
+                          : integrated
+                          ? '全部分类'
+                          : '设置',
+                      key: const ValueKey('settings-page-title'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
@@ -990,7 +993,7 @@ final class _SettingsCategoryPageState
           '全局过渡动画',
           s.transitionAnimations,
           controller.setTransitionAnimations,
-          '为设置、评论、私信、精选面板和操作提示等添加过渡。关闭后保留原有翻页、滚动和播放器动效。',
+          '为页头、标签、筛选、评论、私信、信息面板和操作提示等添加过渡。关闭后保留原有翻页、滚动和播放控件动效。',
         ),
         _toggle(
           '显示全文提示',

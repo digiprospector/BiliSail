@@ -34,7 +34,7 @@ void main() {
                     dimensions: null,
                     collapsedHeight: 200,
                     contentKey: 'one',
-                    player: const SizedBox(),
+                    player: const SizedBox(key: ValueKey('fixed-player')),
                     toggleInfo: () {},
                     toggleTooltip: '信息',
                     info: _SidebarProbe(
@@ -68,7 +68,18 @@ void main() {
 
       update(() => showInfo = true);
       await tester.pump();
+      final player = find.byKey(const ValueKey('fixed-player'));
+      final playerElement = tester.element(player);
+      final finalPlayerArea = tester.getRect(player);
+      final info = find.byType(_SidebarProbe);
+      final startX = tester.getTopLeft(info).dx;
       await tester.pump(const Duration(milliseconds: 40));
+      expect(tester.getTopLeft(info).dx, lessThan(startX));
+      expect(tester.getRect(player), finalPlayerArea);
+      await tester.pump(const Duration(milliseconds: 130));
+      expect(startX - tester.getTopLeft(info).dx, closeTo(12, .01));
+      expect(tester.element(player), same(playerElement));
+      expect(tester.getRect(player), finalPlayerArea);
       expect(ticks, greaterThan(hiddenTicks));
       expect(tester.state(find.byType(_SidebarProbe)), same(probe));
       update(() {

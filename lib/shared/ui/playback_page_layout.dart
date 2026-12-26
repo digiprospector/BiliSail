@@ -5,7 +5,9 @@ import 'package:flutter/foundation.dart' show precisionErrorTolerance;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/presentation/workspace_activity.dart';
+import '../../core/presentation/motion_preferences.dart';
 import '../../domain/responsive_layout_settings.dart';
+import 'app_transitions.dart';
 import 'collapsed_playback_header.dart';
 import 'playback_sidebar_toggle.dart';
 import 'playback_split_layout.dart';
@@ -83,7 +85,7 @@ class _PlaybackPageLayoutState extends State<PlaybackPageLayout> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, bounds) => TweenAnimationBuilder<double>(
       tween: Tween(end: widget.collapsedAction == null ? 0 : 1),
-      duration: MediaQuery.disableAnimationsOf(context)
+      duration: shouldReduceMotion(context)
           ? Duration.zero
           : const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
@@ -200,35 +202,42 @@ class _PlaybackPageLayoutState extends State<PlaybackPageLayout> {
                     top: infoTop,
                     width: infoWidth,
                     height: retainedInfoHeight,
-                    child: ExcludeFocus(
-                      excluding: !widget.showInfo,
-                      child: Offstage(
-                        offstage: !widget.showInfo,
-                        // Offstage retains layout and State, but does not
-                        // stop tickers or visibility-driven image/preview work.
-                        child: WorkspaceActivity(
-                          active:
-                              widget.showInfo &&
-                              WorkspaceActivity.isActive(context),
-                          previewing:
-                              widget.showInfo &&
-                              WorkspaceActivity.isVisible(context) &&
-                              !WorkspaceActivity.isActive(context),
-                          child: TickerMode(
-                            enabled:
+                    child: ContentTransition(
+                      identity: widget.showInfo,
+                      animateChange: widget.showInfo,
+                      motion: widget.wide
+                          ? ContentMotion.sidebar
+                          : ContentMotion.replace,
+                      child: ExcludeFocus(
+                        excluding: !widget.showInfo,
+                        child: Offstage(
+                          offstage: !widget.showInfo,
+                          // Offstage retains layout and State, but does not
+                          // stop tickers or visibility-driven image/preview work.
+                          child: WorkspaceActivity(
+                            active:
                                 widget.showInfo &&
-                                WorkspaceActivity.isVisible(context),
-                            child: NestedScrollView(
-                              controller: _scroll,
-                              physics: const ClampingScrollPhysics(),
-                              headerSliverBuilder: (context, _) => [
-                                SliverToBoxAdapter(
-                                  child: SizedBox(
-                                    height: widget.wide ? 0 : scrollRange,
+                                WorkspaceActivity.isActive(context),
+                            previewing:
+                                widget.showInfo &&
+                                WorkspaceActivity.isVisible(context) &&
+                                !WorkspaceActivity.isActive(context),
+                            child: TickerMode(
+                              enabled:
+                                  widget.showInfo &&
+                                  WorkspaceActivity.isVisible(context),
+                              child: NestedScrollView(
+                                controller: _scroll,
+                                physics: const ClampingScrollPhysics(),
+                                headerSliverBuilder: (context, _) => [
+                                  SliverToBoxAdapter(
+                                    child: SizedBox(
+                                      height: widget.wide ? 0 : scrollRange,
+                                    ),
                                   ),
-                                ),
-                              ],
-                              body: HeaderScrollBody(child: widget.info),
+                                ],
+                                body: HeaderScrollBody(child: widget.info),
+                              ),
                             ),
                           ),
                         ),

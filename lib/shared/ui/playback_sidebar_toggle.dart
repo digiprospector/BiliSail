@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'app_transitions.dart';
+
 import '../../core/presentation/page_back_scope.dart';
 
 /// The playback page owns the panel state, including manual overrides.
@@ -89,7 +91,11 @@ class _SidebarEdgeToggle extends StatelessWidget {
           visualDensity: VisualDensity.standard,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
         ),
-        icon: Icon(showInfo ? Icons.chevron_right : Icons.chevron_left),
+        icon: DisclosureIcon(
+          expanded: showInfo,
+          expandedIcon: Icons.chevron_right,
+          collapsedIcon: Icons.chevron_left,
+        ),
       ),
     ),
   );

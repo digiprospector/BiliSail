@@ -138,7 +138,19 @@ void main() {
     'SMS waits for explicit send and permits reading messages in background',
     (tester) async {
       await open(tester);
+      await tester.enterText(
+        find.widgetWithText(TextField, '密码'),
+        'fixture-password',
+      );
       await tester.tap(find.text('短信登录'));
+      await tester.pump();
+      expect(
+        find.widgetWithText(TextField, '密码', skipOffstage: false),
+        findsNothing,
+      );
+      expect(find.text('fixture-password', skipOffstage: false), findsNothing);
+      expect(find.widgetWithText(TextField, '手机号'), findsOneWidget);
+      expect(repository.smsSends, 0);
       await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextField, '手机号'),

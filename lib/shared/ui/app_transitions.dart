@@ -1,4 +1,6 @@
-import 'package:flutter/widgets.dart';
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/presentation/motion_preferences.dart';
 import '../../core/presentation/television_scope.dart';
@@ -15,16 +17,24 @@ class AppTransitionScope extends InheritedWidget {
 
   final bool enabled;
 
-  static bool enabledOf(BuildContext context) =>
+  /// Paint-only feedback on a card should not make every card subscribe to
+  /// page activity or to the start and end of a back gesture.
+  static bool preferredOf(BuildContext context) =>
       (context
               .dependOnInheritedWidgetOfExactType<AppTransitionScope>()
               ?.enabled ??
           true) &&
-      !shouldReduceMotion(context) &&
+      !shouldReduceMotion(context);
+
+  static bool enabledOf(BuildContext context) =>
+      preferredOf(context) &&
       !TelevisionScope.active(context) &&
       !BackGestureScope.activeOf(context) &&
       WorkspaceActivity.isActive(context) &&
       TickerMode.valuesOf(context).enabled;
+
+  static Duration durationOf(BuildContext context, [int milliseconds = 120]) =>
+      enabledOf(context) ? Duration(milliseconds: milliseconds) : Duration.zero;
 
   @override
   bool updateShouldNotify(AppTransitionScope oldWidget) =>
@@ -35,11 +45,41 @@ enum ContentMotion {
   forward(180, Offset(16, 0)),
   back(150, Offset(-12, 0)),
   replace(140, Offset(0, 4)),
+  sidebar(160, Offset(12, 0)),
+  heading(140, Offset(0, 4)),
+  returning(140, Offset(-8, 0)),
   label(120, Offset.zero);
 
   const ContentMotion(this.milliseconds, this.offset);
   final int milliseconds;
   final Offset offset;
+
+  bool get fades => this == label || this == heading || this == returning;
+}
+
+enum ArrivalPart { header, summary, author }
+
+/// One navigation can populate a toolbar now and a title after data arrives.
+/// A later remount (e.g. fullscreen, new episode) must not replay either.
+class PageArrival {
+  PageArrival(this.motion);
+
+  final ContentMotion motion;
+  final _shown = <ArrivalPart>{};
+}
+
+class PageArrivalScope extends InheritedWidget {
+  const PageArrivalScope({
+    super.key,
+    required this.arrival,
+    required super.child,
+  });
+
+  final PageArrival? arrival;
+
+  @override
+  bool updateShouldNotify(PageArrivalScope oldWidget) =>
+      arrival != oldWidget.arrival;
 }
 
 /// Animate the incoming content only. The caller owns the child and its key,
@@ -50,11 +90,25 @@ class ContentTransition extends StatefulWidget {
     required this.identity,
     required this.motion,
     required this.child,
-  });
+    this.animateOnMount = false,
+    this.animateChange = true,
+  }) : part = null;
+
+  const ContentTransition.arrival({
+    super.key,
+    required this.child,
+    this.part = ArrivalPart.summary,
+  }) : identity = null,
+       motion = ContentMotion.heading,
+       animateChange = false,
+       animateOnMount = false;
 
   final Object? identity;
   final ContentMotion motion;
   final Widget child;
+  final bool animateOnMount;
+  final bool animateChange;
+  final ArrivalPart? part;
 
   @override
   State<ContentTransition> createState() => _ContentTransitionState();
@@ -65,30 +119,60 @@ class _ContentTransitionState extends State<ContentTransition>
   late final _progress = AnimationController(vsync: this, value: 1);
   bool _enabled = false;
   Size? _size;
+  PageArrival? _arrival;
+
+  void _play(ContentMotion motion) {
+    _progress
+      ..duration = Duration(milliseconds: motion.milliseconds)
+      ..forward(from: 0);
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _enabled = AppTransitionScope.enabledOf(context);
     final size = MediaQuery.sizeOf(context);
-    if ((!_enabled || size != _size) && !_progress.isCompleted) {
+    final first = _size == null;
+    final resized = !first && size != _size;
+    if ((!_enabled || resized) && !_progress.isCompleted) {
       _progress.value = 1;
     }
     _size = size;
+    if (widget.part case final part?) {
+      final arrival = context
+          .dependOnInheritedWidgetOfExactType<PageArrivalScope>()
+          ?.arrival;
+      if (_arrival == arrival) return;
+      _arrival = arrival;
+      if (arrival != null &&
+          TickerMode.valuesOf(context).enabled &&
+          WorkspaceActivity.isActive(context) &&
+          arrival._shown.add(part) &&
+          _enabled &&
+          !resized) {
+        _play(arrival.motion);
+      } else if (!_progress.isCompleted) {
+        _progress.value = 1;
+      }
+    } else if (first && _enabled && widget.animateOnMount) {
+      _play(widget.motion);
+    }
   }
 
   @override
   void didUpdateWidget(ContentTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.identity == widget.identity || !_enabled) return;
-    _progress
-      ..duration = Duration(milliseconds: widget.motion.milliseconds)
-      ..forward(from: 0);
+    if (!widget.animateChange) {
+      _progress.value = 1;
+      return;
+    }
+    _play(widget.motion);
   }
 
   @override
   Widget build(BuildContext context) {
-    final motion = widget.motion;
+    final motion = _arrival?.motion ?? widget.motion;
     final rtl = Directionality.of(context) == TextDirection.rtl;
     final origin = motion.offset.scale(rtl ? -1 : 1, 1);
     return ClipRect(
@@ -100,7 +184,7 @@ class _ContentTransitionState extends State<ContentTransition>
           // Long lists stay opaque. Only fade a small heading.
           return Transform.translate(
             offset: origin * remaining,
-            child: motion == ContentMotion.label
+            child: motion.fades
                 ? Opacity(opacity: 1 - .65 * remaining, child: child)
                 : child,
           );
@@ -113,6 +197,98 @@ class _ContentTransitionState extends State<ContentTransition>
   void dispose() {
     _progress.dispose();
     super.dispose();
+  }
+}
+
+/// Use the final icon immediately for accessibility and hit testing. The
+/// compensating half turn keeps a reversal continuous even at mid-rotation.
+class DisclosureIcon extends StatelessWidget {
+  const DisclosureIcon({
+    super.key,
+    required this.expanded,
+    this.collapsedIcon = Icons.expand_more,
+    this.expandedIcon = Icons.expand_less,
+    this.size,
+  });
+
+  final bool expanded;
+  final IconData collapsedIcon, expandedIcon;
+  final double? size;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = AppTransitionScope.durationOf(context, 160);
+    final target = expanded ? 1.0 : 0.0;
+    final icon = Icon(expanded ? expandedIcon : collapsedIcon, size: size);
+    if (duration == Duration.zero) return icon;
+    return TweenAnimationBuilder<double>(
+      duration: duration,
+      tween: Tween(end: target),
+      curve: Curves.easeInOutCubic,
+      builder: (_, value, child) =>
+          Transform.rotate(angle: (value - target) * math.pi, child: child),
+      child: icon,
+    );
+  }
+}
+
+/// Restore the local reading anchor before a tall block shrinks. Never scroll
+/// every ancestor (in particular, a nested player's outer scroll position).
+void keepDisclosureVisible(BuildContext context) {
+  if (!AppTransitionScope.enabledOf(context)) return;
+  final position = Scrollable.maybeOf(context, axis: Axis.vertical)?.position;
+  final box = context.findRenderObject();
+  if (position == null || box is! RenderBox || !box.hasSize) return;
+  position.ensureVisible(
+    box,
+    alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+  );
+}
+
+/// Only tween a user-requested change in line limits. Keep the normal text
+/// layout for long bodies, passive reflow and offstage measurement.
+class DisclosureText extends StatefulWidget {
+  const DisclosureText({
+    super.key,
+    required this.enabled,
+    required this.expanded,
+    required this.length,
+    required this.child,
+  });
+
+  final bool enabled, expanded;
+  final int length;
+  final Widget child;
+
+  @override
+  State<DisclosureText> createState() => _DisclosureTextState();
+}
+
+class _DisclosureTextState extends State<DisclosureText> {
+  bool _changed = false;
+
+  @override
+  void didUpdateWidget(DisclosureText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _changed = widget.expanded != oldWidget.expanded;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled ||
+        widget.length > 512 ||
+        !AppTransitionScope.enabledOf(context)) {
+      return widget.child;
+    }
+    return AnimatedSize(
+      alignment: AlignmentDirectional.topStart,
+      duration: _changed ? const Duration(milliseconds: 180) : Duration.zero,
+      reverseDuration: _changed
+          ? const Duration(milliseconds: 160)
+          : Duration.zero,
+      curve: Curves.easeInOutCubic,
+      child: widget.child,
+    );
   }
 }
 

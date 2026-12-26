@@ -6,10 +6,12 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/presentation/television_playback_scope.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/television_playback_layout.dart';
 import '../../../shared/ui/user_follow_button.dart';
 
 import 'package:material_ui/material_ui.dart';
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -552,7 +554,12 @@ class _LiveScreenState extends ConsumerState<LiveScreen>
                         height: infoHeight,
                         child: Offstage(
                           offstage: !showInfo && fraction == 0,
-                          child: Opacity(opacity: fraction, child: info),
+                          child: ContentTransition(
+                            identity: showInfo,
+                            animateChange: showInfo && wide,
+                            motion: ContentMotion.sidebar,
+                            child: Opacity(opacity: fraction, child: info),
+                          ),
                         ),
                       ),
                     ],

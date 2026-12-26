@@ -6,6 +6,7 @@ import '../../../core/platform/external_links.dart';
 import '../../../core/network/api_requests.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_refresh_indicator.dart';
@@ -290,11 +291,13 @@ final class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     if (showHeading) ...[
-                                      Text(
-                                        '观看历史',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleLarge,
+                                      ContentTransition.arrival(
+                                        child: Text(
+                                          '观看历史',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleLarge,
+                                        ),
                                       ),
                                       const SizedBox(height: 7),
                                     ],

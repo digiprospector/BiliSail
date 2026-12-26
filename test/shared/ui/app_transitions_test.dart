@@ -1,4 +1,5 @@
 import 'package:bilisail/core/presentation/history_back_region.dart';
+import 'package:bilisail/core/presentation/television_focus_outline.dart';
 import 'package:bilisail/core/presentation/workspace_activity.dart';
 import 'package:bilisail/shared/ui/app_transitions.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,124 @@ import 'package:material_ui/material_ui.dart';
 import '../../support/input_test_app.dart';
 
 void main() {
+  testWidgets(
+    'TV focus moves immediately and rapid presses cancel the decorative tint',
+    (tester) async {
+      final first = FocusNode(), second = FocusNode();
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      Future<void> show(bool animate) => tester.pumpWidget(
+        _frame(
+          TelevisionFocusOutline(
+            enabled: true,
+            animate: animate,
+            child: Row(
+              children: [
+                Focus(
+                  focusNode: first,
+                  child: const SizedBox.square(dimension: 60),
+                ),
+                Focus(
+                  focusNode: second,
+                  child: const SizedBox.square(dimension: 60),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await show(true);
+      first.requestFocus();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(first.hasPrimaryFocus, isTrue);
+      expect(tester.hasRunningAnimations, isTrue);
+      second.requestFocus();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(second.hasPrimaryFocus, isTrue);
+      expect(tester.hasRunningAnimations, isFalse);
+      await tester.pump(const Duration(milliseconds: 200));
+      first.requestFocus();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(tester.hasRunningAnimations, isTrue);
+      await show(false);
+      expect(first.hasPrimaryFocus, isTrue);
+      expect(tester.hasRunningAnimations, isFalse);
+    },
+  );
+
+  testWidgets(
+    'deferred headings animate only once per navigation, never during measurement',
+    (tester) async {
+      final arrival = PageArrival(ContentMotion.heading);
+      final title = find.text('video title');
+      Future<void> show(
+        PageArrival? event, {
+        bool hidden = false,
+        bool available = true,
+        String? stop,
+      }) => tester.pumpWidget(
+        _frame(
+          PageArrivalScope(
+            arrival: event,
+            child: TickerMode(
+              enabled: !hidden,
+              child: available
+                  ? const ContentTransition.arrival(child: Text('video title'))
+                  : const SizedBox(),
+            ),
+          ),
+          stop: stop,
+        ),
+      );
+      await show(null);
+      expect(tester.getTopLeft(title), Offset.zero);
+      await show(arrival, available: false);
+      await show(arrival, hidden: true);
+      expect(tester.getTopLeft(title), Offset.zero);
+      await show(arrival, available: false);
+      await show(arrival);
+      expect(tester.getTopLeft(title).dy, 4);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.getTopLeft(title).dy, inExclusiveRange(0, 4));
+      await show(arrival, available: false);
+      await show(arrival);
+      expect(tester.getTopLeft(title), Offset.zero);
+      await show(PageArrival(ContentMotion.returning));
+      expect(tester.getTopLeft(title).dx, -8);
+      await show(PageArrival(ContentMotion.heading), stop: 'off');
+      expect(tester.getTopLeft(title), Offset.zero);
+      expect(tester.hasRunningAnimations, isFalse);
+    },
+  );
+
+  testWidgets('disclosure rotation reverses in place and snaps when disabled', (
+    tester,
+  ) async {
+    Future<void> show(bool expanded, {String? stop}) => tester.pumpWidget(
+      _frame(DisclosureIcon(expanded: expanded), stop: stop),
+    );
+    await show(false);
+    await show(true);
+    await tester.pump(const Duration(milliseconds: 65));
+    final turn = tester
+        .widget<Transform>(find.byType(Transform))
+        .transform
+        .entry(0, 0);
+    expect(turn.abs(), lessThan(1));
+    await show(false);
+    expect(
+      tester.widget<Transform>(find.byType(Transform)).transform.entry(0, 0),
+      closeTo(-turn, .001),
+    );
+    await show(true, stop: 'off');
+    expect(find.byIcon(Icons.expand_less), findsOneWidget);
+    expect(find.byType(Transform), findsNothing);
+    expect(tester.hasRunningAnimations, isFalse);
+  });
+
   testWidgets(
     'only a new identity moves, without rebuilding the body each tick',
     (tester) async {

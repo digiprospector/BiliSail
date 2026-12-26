@@ -5,6 +5,7 @@ import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/user.dart';
 import '../../../domain/video.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../../../shared/ui/page_toolbar.dart';
 import '../../../shared/ui/playback_navigation.dart';
@@ -197,10 +198,11 @@ class DynamicTopicScreen extends ConsumerWidget {
                                 creator,
                                 const SizedBox(height: 10),
                               ],
-                              Text(
-                                detail?.name ?? '话题',
-                                style: theme.textTheme.headlineSmall?.copyWith(
-                                  fontWeight: FontWeight.bold,
+                              ContentTransition.arrival(
+                                child: Text(
+                                  detail?.name ?? '话题',
+                                  style: theme.textTheme.headlineSmall
+                                      ?.copyWith(fontWeight: FontWeight.bold),
                                 ),
                               ),
                               if (detail != null) ...[

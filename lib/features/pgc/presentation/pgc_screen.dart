@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/content_link.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/content_link_scope.dart';
 
 import '../../../core/input/input_stroke.dart';
@@ -673,11 +674,13 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
             children: [
               Expanded(
                 child: PlaybackSelectionArea(
-                  child: Text(
-                    season.title,
-                    style: text.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w500,
-                      height: 32 / 16,
+                  child: ContentTransition.arrival(
+                    child: Text(
+                      season.title,
+                      style: text.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                        height: 32 / 16,
+                      ),
                     ),
                   ),
                 ),
