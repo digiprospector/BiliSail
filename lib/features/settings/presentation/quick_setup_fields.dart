@@ -409,7 +409,7 @@ class QuickSetupFields extends StatelessWidget {
     ]),
   ];
 
-  List<Widget> _playback(bool mobile, bool tv) => [
+  List<Widget> _playback(BuildContext context, bool mobile, bool tv) => [
     _toggle(
       '自动播放',
       (a) => a.autoPlay,
@@ -429,17 +429,26 @@ class QuickSetupFields extends StatelessWidget {
       (a, x) => a.copyWith(playbackMode: x),
       menu: true,
     ),
-    if (s.playbackMode == PlaybackMode.continuous)
-      VideoContinuationSetting(
-        value: s.videoContinuation,
-        onChanged: (v) => _set(
-          '连续播放顺序',
-          (a) => a.videoContinuation,
-          v,
-          (a, x) => a.copyWith(videoContinuation: x),
-          videoContinuationSummary,
-        ),
+    VideoContinuationSetting(
+      value: s.videoContinuation,
+      onChanged: (v) => _set(
+        '连续播放顺序',
+        (a) => a.videoContinuation,
+        v,
+        (a, x) => a.copyWith(videoContinuation: x),
+        (order) => '「${videoContinuationSummary(order)}」',
       ),
+    ),
+    Text(
+      s.playbackMode != PlaybackMode.continuous
+          ? '可以先调整顺序。将播放模式切换为「连续播放」后生效。'
+          : s.videoContinuation == const VideoContinuation.defaults()
+          ? '只想连播分 P 和列表？在「连续播放顺序」里只保留这两项。'
+          : '可以关闭不想连播的来源，拖动或用箭头调整优先级。',
+      style: Theme.of(context).textTheme.bodySmall
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    ),
+    const SizedBox(height: 8),
     _choice(
       '默认播放倍速',
       (a) => a.defaultPlaybackRate,
@@ -718,8 +727,10 @@ class QuickSetupFields extends StatelessWidget {
       ),
       QuickSetupStep.playback => (
         '打开视频后，怎么播？',
-        '用合集里看过一半的视频，试试开始和结束时的动作。',
-        _playback(mobile, tv),
+        s.playbackMode == PlaybackMode.continuous
+            ? '调整连播顺序，看看同一个视频从列表打开和直接打开时，下一项有什么不同。'
+            : '试试从哪里开始播放，再决定播完后要不要接着看。',
+        _playback(context, mobile, tv),
       ),
       QuickSetupStep.quality => (
         '想用什么画质观看？',

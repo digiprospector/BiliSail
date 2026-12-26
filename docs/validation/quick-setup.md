@@ -18,10 +18,12 @@
 | --- | --- |
 | 外观布局 | 主题、标签模式、导航栏、视频卡片列数阈值，以及字体、缩放、封面比例和侧栏等选项 |
 | 首页推荐 | 以同一批示例比较最短时长过滤，标识来源、首页游客身份和推荐反馈状态 |
-| 播放习惯 | 以看过一半的剧集演示起播位置、播放模式、自动播放和倍速。更多选项随设备能力变化 |
+| 播放习惯 | 以看过一半的合集视频演示起播位置、播放模式、连续播放顺序、自动播放和倍速。更多选项随设备能力变化 |
 | 画质声音 | 视频、直播、音质、编码。支持按网络区分时展示 Wi-Fi 和移动数据的偏好，实际档位仍受片源等条件限制 |
 | 弹幕字幕 | 对照显示区域、不透明度、字号、重复合并、颜色和字幕背景 |
 | 片段跳过 | 在示例时间轴尝试手动、自动或关闭空降助手。官方片头片尾独立设置 |
+
+「播放习惯」始终显示[连续播放顺序](continuous-playback.md)。可以先调整来源、顺序和是否允许跳出播放列表，播放模式仍默认「播完暂停」。选中「连续播放」后，预览用一个有两段分 P 的视频对比两种打开方式。只保留「分 P → 视频列表」时，从列表打开会在 P2 结束后播放列表下一条，直接打开则在 P2 结束后停止。所有调整都在确认保存后生效。
 
 普通界面的「视频卡片列数阈值」复用[完整设置编辑器](../../lib/features/settings/presentation/video_grid_breakpoint_editor.dart)。选择 2–12 列后，示例宽度定位到该列当前阈值。拖动阈值或精确输入时示例宽度保持不变，也可单独拖动示例宽度查看换列。按默认字号，选 2 列，示例宽度 286，阈值改为 320 后预览变成 1 列。选择「应用到预览」只更新草稿。
 
@@ -35,6 +37,6 @@
 
 ## 验证
 
-执行 `flutter test --no-pub test/features/settings/quick_setup_test.dart test/features/settings/app_update_test.dart test/features/settings/television_settings_test.dart test/features/settings/responsive_layout_settings_controls_test.dart`。覆盖启动与重新打开、系统返回、旧设置保留、事务回滚与重试、窄屏与电视、阈值预览及更新弹窗顺序。
+执行 `flutter test --no-pub test/features/settings/quick_setup_test.dart test/features/settings/app_update_test.dart test/features/settings/television_settings_test.dart test/features/settings/responsive_layout_settings_controls_test.dart test/features/settings/playback_mode_test.dart test/shared/ui/video_continuation_setting_test.dart`。覆盖启动与重新打开、系统返回、旧设置保留、事务回滚与重试、窄屏与电视、连续播放顺序与跳出列表预览、阈值预览及更新弹窗顺序。
 
 宽屏回归用例模拟 1920 × 1031 的 Windows 窗口和 44 像素标题栏，检查双标签下的六列卡片、独立播放窗预览、表单和汇总布局，并在调整窗口后核对展开状态。真机验收时另查系统返回手势、软键盘遮挡、电视遥控器焦点、桌面窗口控件和冷启动。

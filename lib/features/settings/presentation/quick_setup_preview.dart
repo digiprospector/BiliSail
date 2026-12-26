@@ -65,6 +65,9 @@ class QuickSetupPreview extends StatelessWidget {
             settings.responsiveLayout
                 .cardCoverRatioFor(CardCoverGroup.home)
                 .aspectRatio,
+      QuickSetupStep.playback
+          when settings.playbackMode == PlaybackMode.continuous =>
+        (height - 145) * 16 / 9,
       _ => (height - 120) * 16 / 9,
     };
     return Padding(
@@ -489,6 +492,35 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
   bool _jumped = false;
   AppSettings get s => widget.s;
 
+  // The same two-part video, either opened directly or from a non-final
+  // playlist entry. Only show P2 if P1 would actually advance to it.
+  String _continuationPath({required bool inQueue}) {
+    VideoContinuationSource? next(bool hasNextPart) =>
+        s.videoContinuation.preview(
+          inQueue: inQueue,
+          available: {
+            if (hasNextPart) VideoContinuationSource.part,
+            if (inQueue) VideoContinuationSource.queue,
+            VideoContinuationSource.collection,
+            VideoContinuationSource.related,
+          },
+        );
+    final first = next(true);
+    return [
+      'P1',
+      _destination(first),
+      if (first == VideoContinuationSource.part) _destination(next(false)),
+    ].join(' → ');
+  }
+
+  String _destination(VideoContinuationSource? source) => switch (source) {
+    VideoContinuationSource.part => 'P2',
+    VideoContinuationSource.queue => '列表下一条',
+    VideoContinuationSource.collection => '合集第 3 集',
+    VideoContinuationSource.related => '相关推荐',
+    null => '停止',
+  };
+
   Widget _overlay() {
     final lines = [
       '终于等到日落了',
@@ -605,25 +637,11 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
     final time = skip
         ? (jumped ? '01:00 / 02:05' : '00:40 / 02:05')
         : (position == 0 ? '00:00' : '04:21');
-    final next = switch (s.playbackMode) {
-      PlaybackMode.pause => '停在本集末尾',
-      PlaybackMode.continuous => switch (s.videoContinuation.preview(
-        inQueue: false,
-        available: const {
-          VideoContinuationSource.collection,
-          VideoContinuationSource.related,
-        },
-      )) {
-        VideoContinuationSource.collection => '进入第 3 集',
-        VideoContinuationSource.related => '播放相关推荐',
-        _ => '停在本集末尾',
-      },
-      PlaybackMode.listLoop => '第 3 集后回到第 1 集',
-      PlaybackMode.singleLoop => '从头重播第 2 集',
-    };
     String quality(int video, int live) =>
         '视频 ${videoQualityLabel(video)} · 直播 ${AppSettings.liveQualityOptions[live]}';
     final caption = switch (widget.step) {
+      QuickSetupStep.playback when s.playbackMode == PlaybackMode.continuous =>
+        '合集示例 · 当前视频共 2 P · 上次看到 04:21',
       QuickSetupStep.playback => '视频合集示例 · 上次看到 04:21',
       QuickSetupStep.quality => '清晰度为观看偏好，画面仅作示意。',
       QuickSetupStep.danmaku =>
@@ -639,7 +657,15 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
       QuickSetupStep.playback => [
         '第 2 集 / 共 3 集　·　${s.defaultPlaybackRate}×　·　${s.defaultShowComments ? '评论' : '简介'}',
         '打开时　$time ${paused ? '等待点击' : '自动播放'}',
-        '播完后　$next',
+        ...switch (s.playbackMode) {
+          PlaybackMode.pause => ['播完后　停在本集末尾'],
+          PlaybackMode.continuous => [
+            '从列表打开　${_continuationPath(inQueue: true)}',
+            '直接打开　${_continuationPath(inQueue: false)}',
+          ],
+          PlaybackMode.listLoop => ['播完后　第 3 集后回到第 1 集'],
+          PlaybackMode.singleLoop => ['播完后　从头重播第 2 集'],
+        },
       ],
       QuickSetupStep.quality => [
         if (widget.networkQuality) ...[

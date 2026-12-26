@@ -19,6 +19,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../support/material_tooltip_finder.dart';
+
 void main() {
   group('Quick setup persistence', () {
     late AppDatabase db;
@@ -239,6 +241,92 @@ void main() {
       expect(repo.settings.recommendations.appColumn, 2);
       expect(repo.settings.recommendations.titleKeywords, ['keep']);
       expect(repo.settings.theme, AppThemePreference.dark);
+    },
+  );
+
+  testWidgets(
+    'new users can configure sources before enabling continuous playback',
+    (tester) async {
+      final repo = _Repository();
+      await _show(tester, repo, size: const Size(390, 844));
+      await _tap(tester, _key('quick-step-playback'));
+      expect(find.textContaining('切换为「连续播放」后生效'), findsOneWidget);
+      await _tap(tester, find.text('连续播放顺序'));
+      await _tap(tester, _key('continuation-collection'));
+      await _tap(tester, find.text('确定'));
+      expect(find.text('分 P → 视频列表'), findsOneWidget);
+      expect(find.textContaining('播完后　停在本集末尾'), findsOneWidget);
+      await _tap(tester, _key('quick-review'));
+      expect(
+        find.textContaining('连续播放顺序　「分 P → 视频列表 → 视频合集」 → 「分 P → 视频列表」'),
+        findsOneWidget,
+      );
+      expect(repo.writes, 0);
+      await _tap(tester, _key('quick-next'));
+      expect(repo.settings.playbackMode, PlaybackMode.pause);
+      expect(repo.settings.videoContinuation.active, [
+        VideoContinuationSource.part,
+        VideoContinuationSource.queue,
+      ]);
+    },
+  );
+
+  testWidgets(
+    'preview follows the actual priority, queue boundary and draft edits',
+    (tester) async {
+      final repo = _Repository();
+      await _show(tester, repo);
+      await _tap(tester, _key('quick-step-playback'));
+      await _tap(tester, find.text('播放模式'));
+      await _tap(tester, find.text('连续播放'));
+      expect(find.textContaining('只想连播分 P 和列表'), findsOneWidget);
+      expect(find.textContaining('从列表打开　P1 → P2 → 列表下一条'), findsOneWidget);
+      expect(find.textContaining('直接打开　P1 → P2 → 合集第 3 集'), findsOneWidget);
+
+      await _tap(tester, find.text('连续播放顺序'));
+      await _tap(tester, findMaterialTooltip('上移视频列表'));
+      await _tap(tester, _key('continuation-collection'));
+      await _tap(tester, find.text('确定'));
+      expect(find.textContaining('从列表打开　P1 → 列表下一条'), findsOneWidget);
+      expect(find.textContaining('直接打开　P1 → P2 → 停止'), findsOneWidget);
+      await _tap(tester, _key('quick-review'));
+      expect(repo.writes, 0);
+      await _tap(tester, _key('quick-edit-playback'));
+      expect(find.text('视频列表 → 分 P'), findsOneWidget);
+      await _tap(tester, find.text('返回确认'));
+      await _tap(tester, _key('quick-next'));
+      expect(repo.settings.playbackMode, PlaybackMode.continuous);
+      expect(repo.settings.videoContinuation.active, [
+        VideoContinuationSource.queue,
+        VideoContinuationSource.part,
+      ]);
+    },
+  );
+
+  testWidgets(
+    'upgrade previews queue restrictions and discards skipped changes',
+    (tester) async {
+      final repo = _Repository()
+        ..entry = QuickSetupEntry.upgrade
+        ..settings = AppSettings(
+          playbackMode: PlaybackMode.continuous,
+          videoContinuation: VideoContinuation(
+            order: [VideoContinuationSource.related],
+            enabled: VideoContinuationSource.values.toSet(),
+          ),
+        );
+      await _show(tester, repo);
+      await _tap(tester, _key('quick-step-playback'));
+      expect(find.textContaining('从列表打开　P1 → P2 → 列表下一条'), findsOneWidget);
+      expect(find.textContaining('直接打开　P1 → 相关推荐'), findsOneWidget);
+      await _tap(tester, find.text('连续播放顺序'));
+      await _tap(tester, find.text('允许跳出播放列表'));
+      await _tap(tester, find.text('确定'));
+      expect(find.textContaining('从列表打开　P1 → 相关推荐'), findsOneWidget);
+      await _tap(tester, find.text('跳过引导'));
+      await _tap(tester, find.text('放弃并跳过'));
+      expect(repo.writes, 0);
+      expect(repo.settings.videoContinuation.allowLeavingQueue, isFalse);
     },
   );
 
