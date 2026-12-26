@@ -28,6 +28,7 @@ import '../../../shared/ui/sponsor_block_server_setting.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/system_font_picker.dart';
 import '../../../shared/ui/television_step_slider.dart';
+import '../../../shared/ui/video_continuation_setting.dart';
 import '../application/app_update_controller.dart';
 import '../application/settings_controller.dart';
 import '../domain/app_settings.dart';
@@ -1240,17 +1241,15 @@ final class _SettingsCategoryPageState
         subtitle: '列表循环遵循当前播放顺序，随机播放时每轮重新打乱视频，分 P 顺序不变。精选和上下滑单独设置。',
         onChanged: (mode) => _save(() => controller.setPlaybackMode(mode)),
       ),
+      VideoContinuationSetting(
+        value: s.videoContinuation,
+        onChanged: (v) => _save(() => controller.setVideoContinuation(v)),
+      ),
       _toggle(
         '精选／上下滑自动连播',
         s.featuredAutoAdvance,
         controller.setFeaturedAutoAdvance,
         '播完自动播放下一条，关闭时循环当前视频',
-      ),
-      _toggle(
-        '连续播放相关视频',
-        s.continuousRelatedPlayback,
-        controller.setContinuousRelatedPlayback,
-        '连续播放模式下，分 P／合集播完后继续播放相关视频；播放队列和影视仍在末尾停止',
       ),
 
       KeyedSubtree(

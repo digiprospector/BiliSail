@@ -875,7 +875,7 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
             current, {
             required mode,
             required continuousPlayback,
-            required continuousRelatedPlayback,
+            required videoContinuation,
             required isCurrent,
           }) async {
             final loop = mode == PlaybackMode.listLoop;

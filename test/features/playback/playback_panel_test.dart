@@ -1083,7 +1083,7 @@ void main() {
                 _, {
                 required mode,
                 required continuousPlayback,
-                required continuousRelatedPlayback,
+                required videoContinuation,
                 required isCurrent,
               }) {
                 lookups++;

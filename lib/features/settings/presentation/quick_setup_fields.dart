@@ -8,6 +8,7 @@ import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/mobile_mini_player_settings.dart';
 import '../../../shared/ui/settings_group.dart';
 import '../../../shared/ui/television_step_slider.dart';
+import '../../../shared/ui/video_continuation_setting.dart';
 import '../domain/app_settings.dart';
 import 'quick_setup_draft.dart';
 import 'responsive_layout_settings_controls.dart';
@@ -429,14 +430,15 @@ class QuickSetupFields extends StatelessWidget {
       menu: true,
     ),
     if (s.playbackMode == PlaybackMode.continuous)
-      _toggle(
-        '连续播放相关视频',
-        (a) => a.continuousRelatedPlayback,
-        (a, x) => a.copyWith(
-          continuousRelatedPlayback: x,
-          playbackMode: a.playbackMode,
+      VideoContinuationSetting(
+        value: s.videoContinuation,
+        onChanged: (v) => _set(
+          '连续播放顺序',
+          (a) => a.videoContinuation,
+          v,
+          (a, x) => a.copyWith(videoContinuation: x),
+          videoContinuationSummary,
         ),
-        '分 P 或合集结束后接着看相关视频。',
       ),
     _choice(
       '默认播放倍速',
@@ -716,7 +718,7 @@ class QuickSetupFields extends StatelessWidget {
       ),
       QuickSetupStep.playback => (
         '打开视频后，怎么播？',
-        '用一集看过一半的视频，试试开始和结束时的动作。',
+        '用合集里看过一半的视频，试试开始和结束时的动作。',
         _playback(mobile, tv),
       ),
       QuickSetupStep.quality => (

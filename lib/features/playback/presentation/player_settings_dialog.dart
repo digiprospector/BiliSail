@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../shared/ui/television_step_slider.dart';
+import '../../../shared/ui/video_continuation_setting.dart';
 import '../../../shared/ui/playback_rate_options_setting.dart';
 import '../../../shared/ui/danmaku_settings_controls.dart';
 import '../../../shared/ui/android_audio_output_settings.dart';
@@ -230,6 +231,15 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                                 },
                               ),
                             ],
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: VideoContinuationSetting(
+                            value: s.videoContinuation,
+                            onChanged: (v) => _update(
+                              (c) => c.copyWith(videoContinuation: v),
+                            ),
                           ),
                         ),
                         _switch(

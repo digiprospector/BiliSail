@@ -10,6 +10,30 @@ import '../domain/app_settings.dart';
 import '../domain/shortcut_settings.dart';
 import '../domain/settings_repository.dart';
 
+// Missing preferences (including legacy recommendation-only playback) are
+// reconstructed from the original switches by AppSettings.
+VideoContinuation? _readVideoContinuation(Object? value) {
+  if (value is! Map<String, Object?>) return null;
+  Set<VideoContinuationSource>? sources(Object? values) {
+    if (values is! List) return null;
+    final result = <VideoContinuationSource>{};
+    for (final name in values) {
+      final source = VideoContinuationSource.values
+          .where((s) => s.name == name)
+          .firstOrNull;
+      if (source != null) result.add(source);
+    }
+    return values.isNotEmpty && result.isEmpty ? null : result;
+  }
+
+  return VideoContinuation(
+    order: sources(value['order']) ?? VideoContinuationSource.values,
+    enabled:
+        sources(value['enabled']) ?? const VideoContinuation.defaults().enabled,
+    allowLeavingQueue: value['allowLeavingQueue'] == true,
+  );
+}
+
 class SqliteSettingsRepository
     implements SettingsRepository, QuickSetupRepository {
   static const _quickSetupKey = 'onboarding.quickSetup.v1';
@@ -37,7 +61,7 @@ class SqliteSettingsRepository
   });
 
   static const _snapshotKey = 'preferences.v1';
-  static const _snapshotVersion = 91;
+  static const _snapshotVersion = 92;
   static const _firstMobileQualityVersion = 87;
   static const _firstDouyinSnapshotVersion = 62;
 
@@ -303,8 +327,12 @@ class SqliteSettingsRepository
         'videoCardHoverPlayback',
         defaultVideoCardHoverPlayback,
       ),
-      continuousPlayback: boolean('continuousPlayback', false),
+      continuousPlayback: boolean(
+        'continuousPlayback',
+        decoded['playbackMode'] == PlaybackMode.continuous.name,
+      ),
       continuousRelatedPlayback: boolean('continuousRelatedPlayback', false),
+      videoContinuation: _readVideoContinuation(decoded['videoContinuation']),
       playbackMode: decoded.containsKey('playbackMode')
           ? PlaybackMode.values
                     .where((mode) => mode.name == decoded['playbackMode'])
@@ -586,6 +614,16 @@ class SqliteSettingsRepository
         'videoCardHoverPlayback': value.videoCardHoverPlayback,
         'continuousPlayback': value.continuousPlayback,
         'continuousRelatedPlayback': value.continuousRelatedPlayback,
+        if (!value.videoContinuation.relatedAtEndOnly)
+          'videoContinuation': {
+            'order': value.videoContinuation.order
+                .map((item) => item.name)
+                .toList(),
+            'enabled': value.videoContinuation.active
+                .map((item) => item.name)
+                .toList(),
+            'allowLeavingQueue': value.videoContinuation.allowLeavingQueue,
+          },
         'playbackMode': value.playbackMode.name,
         'resumePlayback': value.resumePlayback,
         'playbackProgressReporting': value.playbackProgressReporting.name,

@@ -368,7 +368,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                   ? settings.featuredAutoAdvance
                         ? PlaybackMode.continuous
                         : PlaybackMode.singleLoop
-                  : settings.playbackMode,
+                  : null,
               danmakuMaxOnScreen: limit,
             )
           : settings,
@@ -455,11 +455,14 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       }
       final action = switch (mode) {
         PlaybackMode.pause => null,
-        PlaybackMode.continuous when commands?.hasNext == true =>
-          widget.settings.continuousPlayback ? commands?.onCompleted : null,
+        // Manual navigation excludes recommendations and may include sources
+        // disabled for automatic playback. Let the video page decide at EOF.
+        PlaybackMode.continuous
+            when widget.detail != null && widget.target == null =>
+          commands?.onCompleted,
         PlaybackMode.continuous =>
-          widget.settings.continuousRelatedPlayback
-              ? commands?.onRelatedCompleted
+          widget.settings.continuousPlayback && commands?.hasNext == true
+              ? commands?.onCompleted
               : null,
         PlaybackMode.listLoop => commands?.onLoopCompleted,
         PlaybackMode.singleLoop => null,
@@ -1161,8 +1164,9 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         _session.playbackModeRevision == modeRevision &&
         (_isFeatured || widget.settings.playbackMode == mode) &&
         settings.continuousPlayback == widget.settings.continuousPlayback &&
-        settings.continuousRelatedPlayback ==
-            widget.settings.continuousRelatedPlayback;
+        (mode != PlaybackMode.continuous ||
+            current.episodeId != null ||
+            settings.videoContinuation == widget.settings.videoContinuation);
     bool valid() =>
         mayCommit() && controller.generation == generation && !controller.busy;
     if (!valid() || mode == PlaybackMode.pause) return;
@@ -1174,7 +1178,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
             current,
             mode: mode,
             continuousPlayback: settings.continuousPlayback,
-            continuousRelatedPlayback: settings.continuousRelatedPlayback,
+            videoContinuation: settings.videoContinuation,
             isCurrent: valid,
           );
     if (target == null || !valid()) return;

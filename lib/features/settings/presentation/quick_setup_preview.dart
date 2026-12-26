@@ -607,14 +607,24 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
         : (position == 0 ? '00:00' : '04:21');
     final next = switch (s.playbackMode) {
       PlaybackMode.pause => '停在本集末尾',
-      PlaybackMode.continuous => '进入第 3 集',
+      PlaybackMode.continuous => switch (s.videoContinuation.preview(
+        inQueue: false,
+        available: const {
+          VideoContinuationSource.collection,
+          VideoContinuationSource.related,
+        },
+      )) {
+        VideoContinuationSource.collection => '进入第 3 集',
+        VideoContinuationSource.related => '播放相关推荐',
+        _ => '停在本集末尾',
+      },
       PlaybackMode.listLoop => '第 3 集后回到第 1 集',
       PlaybackMode.singleLoop => '从头重播第 2 集',
     };
     String quality(int video, int live) =>
         '视频 ${videoQualityLabel(video)} · 直播 ${AppSettings.liveQualityOptions[live]}';
     final caption = switch (widget.step) {
-      QuickSetupStep.playback => '普通点播示例 · 上次看到 04:21',
+      QuickSetupStep.playback => '视频合集示例 · 上次看到 04:21',
       QuickSetupStep.quality => '清晰度为观看偏好，画面仅作示意。',
       QuickSetupStep.danmaku =>
         s.danmakuEnabled ? '横线标出弹幕最远能到的位置。' : '弹幕和字幕可以分别开启。',
