@@ -10,6 +10,7 @@ class SceneDelegate: FlutterSceneDelegate {
 
 final class BiliSailViewController: FlutterViewController {
   private var windowChannel: FlutterMethodChannel?
+  private var sceneTitle: String?
   private var playbackFullScreen = false
   private var checkPending = false
   private var visibleBarPixels: CGFloat = 0
@@ -22,6 +23,12 @@ final class BiliSailViewController: FlutterViewController {
     super.viewDidLoad()
     let channel = FlutterMethodChannel(name: "bilisail/mobile_window", binaryMessenger: binaryMessenger)
     channel.setMethodCallHandler { [weak self] call, result in
+      if let self, call.method == "setTitle", let title = call.arguments as? String {
+        self.sceneTitle = title
+        self.viewIfLoaded?.window?.windowScene?.title = title
+        result(nil)
+        return
+      }
       guard let self, call.method == "setFullScreen", let enabled = call.arguments as? Bool else {
         result(FlutterMethodNotImplemented)
         return
@@ -36,6 +43,7 @@ final class BiliSailViewController: FlutterViewController {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    if let sceneTitle { view.window?.windowScene?.title = sceneTitle }
     if playbackFullScreen { refreshStatusBar() }
   }
 

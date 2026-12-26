@@ -81,7 +81,8 @@ class MainActivity : AudioServiceActivity() {
             flutterEngine.plugins.add(PassportWebFocusPlugin())
         }
         updateDisplayMetrics(flutterEngine)
-        appIcon = AppIconHandler(this, flutterEngine.dartExecutor.binaryMessenger)
+        val icons = AppIconHandler(this, flutterEngine.dartExecutor.binaryMessenger)
+        appIcon = icons
         textInputSettings = TextInputSettingsHandler(this, flutterEngine.dartExecutor.binaryMessenger)
         appRequestDevice = AppRequestDeviceHandler(this, flutterEngine.dartExecutor.binaryMessenger)
         downloadStorage = DownloadStorageHandler(this, flutterEngine.dartExecutor.binaryMessenger)
@@ -107,7 +108,7 @@ class MainActivity : AudioServiceActivity() {
         }
         windowBrightness = WindowBrightnessHandler(this, flutterEngine.dartExecutor.binaryMessenger)
         systemMediaVolume = SystemMediaVolumeHandler(this, flutterEngine.dartExecutor.binaryMessenger)
-        mobileWindow = MobileWindowHandler(this, flutterEngine.dartExecutor.binaryMessenger)
+        mobileWindow = MobileWindowHandler(this, flutterEngine.dartExecutor.binaryMessenger, icons::setTaskTitle)
         pictureInPicture = PictureInPictureHandler(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 

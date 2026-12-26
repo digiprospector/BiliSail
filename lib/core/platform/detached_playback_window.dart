@@ -610,6 +610,7 @@ class _FlutterDetachedPlaybackWindow extends DetachedPlaybackWindow {
       viewId: viewId,
       nativeWindowHandle: _nativeWindowHandle,
       isAvailable: () => _open,
+      setTitle: setTitle,
       setFullScreen: Platform.isMacOS
           ? (value) => _macOSPresentationCall('setFullScreen', enabled: value)
           : (value) async => _controller.setFullscreen(value),

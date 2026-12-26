@@ -72,6 +72,7 @@ typedef WorkspaceWindowBuilder = Widget Function(
   BuildContext context, {
   required Widget child,
   required Widget? playback,
+  required String playbackTitle,
   required bool keepPlaybackMounted,
   required Object? activationToken,
   required VoidCallback onClose,
@@ -105,12 +106,14 @@ final class WorkspacePageNavigation extends InheritedWidget {
     required this.navigate,
     this.location,
     this.updateTitle,
+    this.updateMediaTitle,
     required super.child,
   });
 
   final ValueChanged<Uri> navigate;
   final Uri? location;
   final ValueChanged<String>? updateTitle;
+  final ValueChanged<String>? updateMediaTitle;
 
   static WorkspacePageNavigation? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<WorkspacePageNavigation>();
@@ -119,7 +122,8 @@ final class WorkspacePageNavigation extends InheritedWidget {
   bool updateShouldNotify(WorkspacePageNavigation oldWidget) =>
       navigate != oldWidget.navigate ||
       location != oldWidget.location ||
-      updateTitle != oldWidget.updateTitle;
+      updateTitle != oldWidget.updateTitle ||
+      updateMediaTitle != oldWidget.updateMediaTitle;
 }
 
 /// Builds shell navigation inside a page's own provider scope.
@@ -195,6 +199,7 @@ final class BiliAppShell extends StatefulWidget {
     this.onSidebarCollapsedChanged,
     this.accountIdentity,
     this.playbackWindowBuilder,
+    this.onWindowTitleChanged,
     this.onActivateBrowser,
     this.onExitRequested,
   });
@@ -218,6 +223,7 @@ final class BiliAppShell extends StatefulWidget {
   final ValueChanged<bool>? onSidebarCollapsedChanged;
   final Object? accountIdentity;
   final WorkspaceWindowBuilder? playbackWindowBuilder;
+  final ValueChanged<String>? onWindowTitleChanged;
   final VoidCallback? onActivateBrowser;
   final Future<void> Function()? onExitRequested;
   final String location;
@@ -288,6 +294,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
   final _lastSections = <HomeChannel, String>{};
   SettingsCategory? _lastSettingsCategory;
   bool _windowFailed = false;
+  String? _mainWindowTitle;
   int _windowActivation = 0;
   bool _detachedPlaybackSelected = false;
   bool _exitConfirmationOpen = false;
@@ -515,6 +522,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
       _viewStorage.clear();
       _viewIds.clear();
       _workspace.clearPlaybackHistory();
+      _workspace.clearMediaTitles();
     }
     if (widget.navigationMode != oldWidget.navigationMode) {
       _windowFailed = false;
@@ -856,18 +864,29 @@ final class _BiliAppShellState extends State<BiliAppShell>
     if (tab.id == _workspace.activeId) _commitWorkspace();
   }
 
-  void _updatePageTitle(WorkspaceTab tab, String title) {
+  void _updatePageTitle(WorkspaceTab tab, String title, {bool media = false}) {
+    if ((media ? tab.mediaTitle : tab.playbackTitle) == title) return;
+    final account = widget.accountIdentity;
     // Metadata can already be available during a retained page's build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !_workspace.updatePlaybackTitle(
-            tab.id,
-            title,
-            location: tab.location,
-          )) {
-        return;
+      if (!mounted || account != widget.accountIdentity) return;
+      final update = media
+          ? _workspace.updateMediaTitle
+          : _workspace.updatePlaybackTitle;
+      if (update(tab.id, title, location: tab.location)) setState(() {});
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _syncWindowTitle() {
+    if (widget.onWindowTitleChanged == null) return;
+    final title = workspaceWindowTitle(_displayTab);
+    if (_mainWindowTitle == title) return;
+    _mainWindowTitle = title;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _mainWindowTitle == title) {
+        widget.onWindowTitleChanged?.call(title);
       }
-      setState(() {});
     });
   }
 
@@ -1155,6 +1174,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
 
   @override
   Widget build(BuildContext context) {
+    _syncWindowTitle();
     final dispatcher = InputScope.of<Object>(context)?.dispatcher;
     if (dispatcher is ShortcutCoordinator) {
       dispatcher.configure(widget.shortcuts);
@@ -1257,6 +1277,9 @@ final class _BiliAppShellState extends State<BiliAppShell>
     return windowBuilder(
       context,
       child: frame,
+      playbackTitle: playback == null
+          ? 'BiliSail'
+          : workspaceWindowTitle(playback),
       keepPlaybackMounted:
           playback != null && _pageKeys[playback.id]?.currentContext != null,
       playback: playback == null
@@ -1802,14 +1825,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
             const SizedBox(width: 7),
             Flexible(
               child: Text(
-                title ??
-                    switch (tab) {
-                      _ when tab.isProfile => '个人空间',
-                      _ when tab.isTopic => '话题',
-                      _ when tab.isArticle => '专栏',
-                      _ when tab.isArticleCollection => '文集',
-                      _ => tab.title,
-                    },
+                title ?? workspacePageHeading(tab),
                 key: ValueKey(
                   tab.isFeatured || tab.isPlayback
                       ? 'workspace-media-title'
@@ -2093,6 +2109,8 @@ final class _BiliAppShellState extends State<BiliAppShell>
                         navigate: (location) =>
                             _updatePageLocation(view, location),
                         updateTitle: (title) => _updatePageTitle(view, title),
+                        updateMediaTitle: (title) =>
+                            _updatePageTitle(view, title, media: true),
                         child: TabPagingScope(
                           progress: _pagingFor(view),
                           child: PageBackScope(

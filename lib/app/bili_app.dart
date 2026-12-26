@@ -141,11 +141,13 @@ class _BiliAppState extends ConsumerState<BiliApp> {
     _router = createBiliRouter(
       onExitRequested: widget.dependencies.close,
       onActivateBrowser: () => unawaited(widget.dependencies.window.activate()),
+      onWindowTitleChanged: widget.dependencies.window.setTitle,
       playbackWindowBuilder: DetachedPlaybackWindow.isSupported
           ? (
               context, {
               required child,
               required playback,
+              required playbackTitle,
               required keepPlaybackMounted,
               required activationToken,
               required onClose,
@@ -153,6 +155,7 @@ class _BiliAppState extends ConsumerState<BiliApp> {
               required onHome,
               required onError,
             }) => DesktopPlaybackWindow(
+              title: playbackTitle,
               keepPlaybackMounted: keepPlaybackMounted,
               controller: widget.dependencies.playbackWindow,
               waitForPlaybackRelease:
@@ -164,6 +167,7 @@ class _BiliAppState extends ConsumerState<BiliApp> {
               playback: playback == null
                   ? null
                   : WorkspacePlaybackWindow(
+                      title: playbackTitle,
                       theme: Theme.of(context),
                       wheelScrollAnimation: SmoothScrollScope.animationOf(
                         context,

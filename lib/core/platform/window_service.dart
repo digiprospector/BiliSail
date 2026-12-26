@@ -44,6 +44,7 @@ class WindowService {
   WindowService()
     : viewId = null,
       nativeWindowHandle = null,
+      _setViewTitle = null,
       _setViewFullScreen = null,
       _resizeView = null,
       _prepareViewToClose = null,
@@ -53,12 +54,14 @@ class WindowService {
   WindowService.forView({
     required this.viewId,
     this.nativeWindowHandle,
+    ValueChanged<String>? setTitle,
     required Future<void> Function(bool value) setFullScreen,
     Future<bool> Function(Size size)? resize,
     required Future<void> Function() activate,
     Future<void> Function()? prepareToClose,
     bool Function()? isAvailable,
-  }) : _setViewFullScreen = setFullScreen,
+  }) : _setViewTitle = setTitle,
+       _setViewFullScreen = setFullScreen,
        _resizeView = resize,
        _prepareViewToClose = prepareToClose,
        _activateView = activate,
@@ -444,11 +447,36 @@ class WindowService {
 
   final int? viewId;
   final int? nativeWindowHandle;
+  final ValueChanged<String>? _setViewTitle;
   final Future<void> Function(bool value)? _setViewFullScreen;
   final Future<bool> Function(Size size)? _resizeView;
   final Future<void> Function()? _prepareViewToClose;
   final Future<void> Function()? _activateView;
   final bool Function()? _isViewAvailable;
+
+  Future<void> setTitle(String title) async {
+    // SDK windows have their own controller. window_manager only addresses
+    // the implicit desktop window, which does not exist on macOS.
+    if (viewId != null) {
+      if (_isViewAvailable?.call() != false) _setViewTitle?.call(title);
+      return;
+    }
+    try {
+      if (!hasDesktopWindow) {
+        await _mobileWindowChannel
+            .invokeMethod<void>('setTitle', title)
+            .timeout(_geometryTimeout);
+      } else if (Platform.isWindows || Platform.isLinux) {
+        await windowManager.setTitle(title).timeout(_geometryTimeout);
+      }
+    } on MissingPluginException {
+      // A mobile activity can detach while the engine is still alive.
+    } on PlatformException {
+      // A task label is optional and must never block navigation.
+    } on TimeoutException {
+      // A later title supersedes this one.
+    }
+  }
 
   /// Keep IME composition attached only while a Flutter editor needs it.
   /// Otherwise Windows can consume punctuation before Flutter sees a key event.

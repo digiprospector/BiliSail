@@ -14,6 +14,35 @@ import '../../support/window_service_fake.dart';
 void main() {
   final binding = _WindowExitTestBinding();
 
+  testWidgets('window titles target only their own controller or mobile task', (
+    tester,
+  ) async {
+    const channel = MethodChannel('bilisail/mobile_window');
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final titles = <String>[];
+    var open = true;
+    final view = WindowService.forView(
+      viewId: 17,
+      setTitle: titles.add,
+      isAvailable: () => open,
+      activate: () async {},
+      setFullScreen: (_) async {},
+    );
+    await view.setTitle('视频 - BiliSail');
+    open = false;
+    await view.setTitle('stale');
+    await _MobileWindowService().setTitle('动态 - BiliSail');
+    expect(titles, ['视频 - BiliSail']);
+    expect(calls.single.method, 'setTitle');
+    expect(calls.single.arguments, '动态 - BiliSail');
+  });
+
   testWidgets('main direction resize preserves native window presentation', (
     tester,
   ) async {

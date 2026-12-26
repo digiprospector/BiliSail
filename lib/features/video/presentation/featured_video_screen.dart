@@ -61,6 +61,7 @@ class FeaturedVideoScreen extends StatelessWidget {
     required this.onOpenUser,
     required this.splitWidth,
     this.onSearchTag,
+    this.onTitleChanged,
     this.onOpenDetails,
     this.onReturnToVideo,
     this.seedAttribution,
@@ -71,6 +72,7 @@ class FeaturedVideoScreen extends StatelessWidget {
   final VoidCallback onLogin;
   final ValueChanged<UserId> onOpenUser;
   final ValueChanged<String>? onSearchTag;
+  final ValueChanged<String>? onTitleChanged;
   final int splitWidth;
   final void Function(VideoId id, String? cid, Duration? position)?
   onOpenDetails;
@@ -629,6 +631,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
       if (id != current?.id) ref.watch(videoDetailProvider(id));
     }
     if (!permitted) return const SizedBox.expand();
+    screen.onTitleChanged?.call(
+      detail?.value?.summary.title ?? current?.title ?? '',
+    );
     if (active && _appVisible) {
       if (current != null &&
           detail?.value != null &&
