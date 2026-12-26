@@ -65,6 +65,8 @@ void main() {
                   '/featured',
                   '/video/:id',
                   '/pgc/:id',
+                  '/course/:id',
+                  '/story/:id',
                   '/live/:id',
                   '/offline/:id',
                   '/user/:id',
@@ -111,7 +113,14 @@ void main() {
         }
 
         expect(await pixel(), theme.colorScheme.surface);
-        for (final path in ['/video/1', '/pgc/1', '/live/1', '/offline/1']) {
+        for (final path in [
+          '/video/1',
+          '/pgc/1',
+          '/course/1',
+          '/story/1',
+          '/live/1',
+          '/offline/1',
+        ]) {
           router.go(path);
           await tester.pumpAndSettle();
           expect(await pixel(), Colors.black, reason: path);
@@ -151,6 +160,10 @@ void main() {
         // A retained player must not keep the status area black on its UP page.
         router.go('/user/1');
         await tester.pumpAndSettle();
+        expect(
+          styles.last['statusBarBrightness'],
+          dark ? 'Brightness.dark' : 'Brightness.light',
+        );
         final browseColor = theme.colorScheme.surface;
         expect(await pixel(), browseColor);
         expect(await pixel(843), pageColor);

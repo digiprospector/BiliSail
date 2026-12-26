@@ -1358,9 +1358,12 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
               listenable: Listenable.merge([
                 _session,
                 widget.window.multiWindowMode,
+                ?widget.window.visibleStatusBarPixels,
               ]),
               builder: (_, child) => MobilePlaybackStatusBar(
                 enabled: true,
+                visibleStatusBarPixels:
+                    widget.window.visibleStatusBarPixels?.value,
                 androidMultiWindow: widget.window.multiWindowMode.value,
                 fullScreenVideo:
                     !_session.audioOnly && !_session.isCastingRemotely,
@@ -2182,7 +2185,6 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     required bool social,
     required bool controls,
     required EdgeInsets padding,
-    required bool systemStatusVisible,
     required Widget? rateFeedback,
   }) {
     final geometry = MobilePlayerLayout(
@@ -2211,7 +2213,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
       child: MobilePlayerControls(
         layout: geometry,
         insets: padding,
-        systemStatusVisible: systemStatusVisible,
+        systemStatusVisible: (widget.visibleStatusBarPixels?.value ?? 0) > 0,
         rateFeedback: rateFeedback,
         title: _mobileTitle(),
         editing: editing,
@@ -3085,18 +3087,9 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                   0) ==
                               0);
                   final mobileFullScreen = mobile && widget.fullScreen;
-                  final padding = mobileFullScreen
+                  final insets = mobileFullScreen
                       ? MediaQuery.paddingOf(context)
                       : EdgeInsets.zero;
-                  // UIKit may still show the bar with a zero safe-area inset.
-                  // Scale physical pixels just like the other view insets.
-                  final barHeight = mobileFullScreen
-                      ? (widget.visibleStatusBarPixels?.value ?? 0) /
-                            MediaQuery.devicePixelRatioOf(context)
-                      : 0.0;
-                  final insets = barHeight > padding.top
-                      ? padding.copyWith(top: barHeight)
-                      : padding;
                   // Keep the picture edge-to-edge. Inline players above
                   // details receive zero bottom padding from the page.
                   final bottomInset = widget.fullScreen
@@ -3146,7 +3139,6 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                           (featured?.showVideoOverlays ?? true),
                                       controls: controls,
                                       padding: insets,
-                                      systemStatusVisible: barHeight > 0,
                                       rateFeedback: rateInHeader
                                           ? rateFeedback
                                           : null,
