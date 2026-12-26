@@ -144,6 +144,11 @@ void main() {
       );
       await tester.tap(find.text('短信登录'));
       await tester.pump();
+      final title = find.ancestor(
+        of: find.text('登录哔哩哔哩'),
+        matching: find.byType(Opacity),
+      );
+      expect(tester.widget<Opacity>(title.first).opacity, 1);
       expect(
         find.widgetWithText(TextField, '密码', skipOffstage: false),
         findsNothing,

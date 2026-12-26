@@ -75,6 +75,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
   bool _syncToDynamic = false, _pickingImages = false;
   int _draftGeneration = 0;
   final _topScroll = HeaderScrollController();
+  final _topHeights = MeasuredRowHeights();
   // Detail always opens at the top; do not retain a PageStorage entry per root.
   final _replyScroll = HeaderScrollController(
     keepScrollOffset: false,
@@ -93,6 +94,8 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
   void initState() {
     super.initState();
     _topScroll.addListener(() => _topOffset = _topScroll.offset);
+    // The main list is unmounted while a reply thread is open.
+    PaintingBinding.instance.systemFonts.addListener(_topHeights.clear);
   }
 
   @override
@@ -106,6 +109,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
       });
     }
     if (oldWidget.target != widget.target) {
+      _topHeights.clear();
       _linkCancellation?.cancel();
       _resetDraft();
       _topOffset = 0;
@@ -144,6 +148,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
     _composerFocus.dispose();
     _emotePickerOpen.dispose();
     _draftVersion.dispose();
+    PaintingBinding.instance.systemFonts.removeListener(_topHeights.clear);
     _topScroll.dispose();
     _replyScroll.dispose();
     super.dispose();
@@ -417,6 +422,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
     ref.listen(
       _provider.select((value) => (value.accountScope, value.sessionEpoch)),
       (_, _) {
+        _topHeights.clear();
         _linkCancellation?.cancel();
         _resetDraft();
         _topOffset = 0;
@@ -1274,6 +1280,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
 
       final list = MeasuredListView(
         key: ValueKey((widget.target, root?.id, state.activeSort)),
+        heights: root == null ? _topHeights : null,
         controller: root == null ? _topScroll : _replyScroll,
         storageKey: PageStorageKey(
           'comments:${widget.target.type.name}:${widget.target.oid}:${root?.id ?? state.sort.name}',

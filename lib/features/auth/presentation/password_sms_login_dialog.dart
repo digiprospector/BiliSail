@@ -311,7 +311,7 @@ class _PasswordSmsLoginDialogState extends ConsumerState<PasswordSmsLoginDialog>
                   const SizedBox(width: 20),
                   Expanded(
                     child: ContentTransition(
-                      identity: (_sms, _maskedPhone != null),
+                      identity: _maskedPhone != null,
                       motion: ContentMotion.label,
                       child: Text(_maskedPhone == null ? '登录哔哩哔哩' : '验证绑定手机号'),
                     ),

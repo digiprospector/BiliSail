@@ -206,6 +206,7 @@
 | [单标签导航与顶部滚动](validation/single-page-navigation.md) | 单标签恢复、Android 默认值、播放与空间返回链及历史滚动验证 |
 | [顶部连续滚动与子标签吸附](validation/continuous-scroll-headers-2026-10-31.md) | 首页、我的与用户主页的距离联动、淡出、吸附与保留列表生命周期 |
 | [首页子频道协议](validation/home-subtabs.md) | 各首页列表的端点、游标与前序接入记录 |
+| [应用过渡动画验证](validation/app-transitions.md) | 动态全文与行高、评论返回、精选手势、桌面选中反馈、登录标题及 Windows Profile 对照 |
 | [窄屏一级导航动效](validation/primary-navigation-motion.md) | 底栏不透明滑入、隐藏根分支构建复用与历史验证边界 |
 | [窄屏底栏切换复查](validation/primary-navigation-performance-2026-10-28.md) | Windows/Android 共用分页器活动隔离、设置表单复用和底栏过渡 |
 | [窄屏视频卡切页与生命周期分析](validation/narrow-video-card-navigation-analysis-2026-10-30.md) | 页面保留与局部更新、真实账号 Windows Profile、深滚动／快速切换和优化顺序 |

@@ -14,6 +14,7 @@ import 'package:bilisail/features/playback/application/playback_session.dart';
 import 'package:bilisail/features/video/application/video_controller.dart';
 import 'package:bilisail/features/video/application/video_extras_controller.dart';
 import 'package:bilisail/features/video/presentation/video_screen.dart';
+import 'package:bilisail/shared/ui/comment_rich_content.dart';
 import 'package:bilisail/shared/ui/comments_panel.dart';
 import 'package:bilisail/shared/ui/smooth_scroll_behavior.dart';
 import 'package:flutter/gestures.dart';
@@ -57,6 +58,39 @@ final _season = PgcSeason(
 );
 
 void main() {
+  testWidgets('returning from replies reuses only matching row measurements', (
+    tester,
+  ) async {
+    final container = await _mount(tester, pgc: false);
+    final provider = commentsProviderFor(_target);
+    final controller = container.read(provider.notifier);
+    final root = container.read(provider).items.first;
+    var measures = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget case CommentRichContent(layoutOnly: true)) measures++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final change in ['none', 'width', 'scale', 'none']) {
+      await controller.openReplies(root);
+      await tester.pumpAndSettle();
+      if (change == 'width') {
+        tester.view.physicalSize = const Size(360, 800);
+      } else if (change == 'scale') {
+        tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+      }
+      await tester.pumpAndSettle();
+      measures = 0;
+      controller.closeReplies();
+      await tester.pumpAndSettle();
+      expect(measures, change == 'none' ? isZero : greaterThanOrEqualTo(40));
+    }
+    measures = 0;
+    await controller.load(refresh: true);
+    await tester.pumpAndSettle();
+    expect(measures, greaterThanOrEqualTo(40));
+  });
+
   testWidgets('short paused video leaves room to drag the comments', (
     tester,
   ) async {

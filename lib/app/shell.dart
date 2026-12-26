@@ -2415,10 +2415,9 @@ final class _BiliAppShellState extends State<BiliAppShell>
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       child: Tooltip(
         message: label,
-        child: Material(
-          color: selected ? colors.primaryContainer : Colors.transparent,
-          animateColor: AppTransitionScope.enabledOf(context),
-          animationDuration: const Duration(milliseconds: 120),
+        child: _SelectionSurface(
+          selected: selected,
+          color: colors.primaryContainer,
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
             key: key,
@@ -2854,15 +2853,14 @@ final class _BiliAppShellState extends State<BiliAppShell>
 
   Widget _tab(BuildContext context, WorkspaceTab tab) {
     final selected = tab.id == _frameTab(context).id;
+    // Desktop has one persistent strip. Mobile keeps a separate strip per
+    // retained view, including both sides of a back gesture.
+    final owner = _viewKey(_mobile ? _frameTab(context) : tab);
     final canCloseWithMouse = !_singlePage && !_dualTabs && !tab.pinned;
     final colors = Theme.of(context).colorScheme;
     TapUpDetails? pointerTap;
     return Padding(
-      key: _tabKeys.putIfAbsent((
-        _frameTab(context).id,
-        _viewKey(_frameTab(context)).$2,
-        tab.id,
-      ), GlobalKey.new),
+      key: _tabKeys.putIfAbsent((owner.$1, owner.$2, tab.id), GlobalKey.new),
       padding: const EdgeInsets.only(left: 3, top: 4),
       child: GestureDetector(
         supportedDevices: const {PointerDeviceKind.mouse},
@@ -2872,10 +2870,9 @@ final class _BiliAppShellState extends State<BiliAppShell>
         onSecondaryTapUp: canCloseWithMouse && widget.closeTabOnRightClick
             ? (_) => _closeTab(tab.id)
             : null,
-        child: Material(
-          color: selected ? colors.surface : Colors.transparent,
-          animateColor: AppTransitionScope.enabledOf(context),
-          animationDuration: const Duration(milliseconds: 120),
+        child: _SelectionSurface(
+          selected: selected,
+          color: colors.surface,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
           child: InkWell(
             key: ValueKey('workspace-tab-${tab.id}'),
@@ -3244,6 +3241,44 @@ final class _BiliAppShellState extends State<BiliAppShell>
     padding: EdgeInsets.zero,
     icon: Icon(icon, size: 18),
   );
+}
+
+// Rounded Material surfaces apply color changes immediately. Tween only the
+// fill so the InkWell, focus and pointer targets stay in place.
+class _SelectionSurface extends StatelessWidget {
+  const _SelectionSurface({
+    required this.selected,
+    required this.color,
+    required this.borderRadius,
+    required this.child,
+  });
+
+  final bool selected;
+  final Color color;
+  final BorderRadius borderRadius;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = AppTransitionScope.durationOf(context);
+    final target = selected ? 1.0 : 0.0;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: target),
+      duration: duration,
+      curve: Curves.easeOutCubic,
+      builder: (_, progress, child) {
+        final value = duration == Duration.zero ? target : progress;
+        return Material(
+          color: value == 0
+              ? Colors.transparent
+              : color.withValues(alpha: color.a * value),
+          borderRadius: borderRadius,
+          child: child,
+        );
+      },
+      child: child,
+    );
+  }
 }
 
 class _TabSoundButton extends StatelessWidget {

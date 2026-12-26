@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/presentation/motion_preferences.dart';
@@ -254,11 +255,18 @@ class DisclosureText extends StatefulWidget {
     required this.expanded,
     required this.length,
     required this.child,
+    this.collapsed,
+    this.onSettled,
   });
 
   final bool enabled, expanded;
   final int length;
   final Widget child;
+
+  /// When the collapsed paragraph has already been measured, reveal the full
+  /// text inside a changing clip and apply the ellipsis only at rest.
+  final ({double height, Widget child})? collapsed;
+  final VoidCallback? onSettled;
 
   @override
   State<DisclosureText> createState() => _DisclosureTextState();
@@ -266,19 +274,55 @@ class DisclosureText extends StatefulWidget {
 
 class _DisclosureTextState extends State<DisclosureText> {
   bool _changed = false;
+  bool _animating = false;
 
   @override
   void didUpdateWidget(DisclosureText oldWidget) {
     super.didUpdateWidget(oldWidget);
     _changed = widget.expanded != oldWidget.expanded;
+    if (_changed && widget.collapsed != null) _animating = true;
+  }
+
+  void _settled() {
+    if (!_animating) return;
+    _animating = false;
+    widget.onSettled?.call();
+  }
+
+  @override
+  void dispose() {
+    _settled();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final collapsed = widget.collapsed;
     if (!widget.enabled ||
         widget.length > 512 ||
         !AppTransitionScope.enabledOf(context)) {
-      return widget.child;
+      _animating = false;
+      return !widget.expanded && collapsed != null
+          ? collapsed.child
+          : widget.child;
+    }
+    if (collapsed != null) {
+      return TweenAnimationBuilder<double>(
+        duration: Duration(milliseconds: widget.expanded ? 180 : 160),
+        curve: Curves.easeInOutCubic,
+        tween: Tween(end: widget.expanded ? 1 : 0),
+        onEnd: _settled,
+        builder: (_, progress, _) {
+          if (progress == 0 && !widget.expanded) return collapsed.child;
+          return ClipRect(
+            child: _DisclosureHeight(
+              collapsed: collapsed.height,
+              progress: progress,
+              child: widget.child,
+            ),
+          );
+        },
+      );
     }
     return AnimatedSize(
       alignment: AlignmentDirectional.topStart,
@@ -289,6 +333,53 @@ class _DisclosureTextState extends State<DisclosureText> {
       curve: Curves.easeInOutCubic,
       child: widget.child,
     );
+  }
+}
+
+class _DisclosureHeight extends SingleChildRenderObjectWidget {
+  const _DisclosureHeight({
+    required this.collapsed,
+    required this.progress,
+    required super.child,
+  });
+
+  final double collapsed, progress;
+
+  @override
+  _RenderDisclosureHeight createRenderObject(BuildContext context) =>
+      _RenderDisclosureHeight(collapsed, progress);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderDisclosureHeight renderObject,
+  ) {
+    renderObject
+      ..collapsed = collapsed
+      ..progress = progress
+      ..markNeedsLayout();
+  }
+}
+
+class _RenderDisclosureHeight extends RenderProxyBox {
+  _RenderDisclosureHeight(this.collapsed, this.progress);
+
+  double collapsed, progress;
+
+  // Use the real paragraph's height, including inline widgets. Its layout
+  // constraints stay constant while just the visible area changes.
+  Size _visible(Size full, BoxConstraints bounds) => bounds.constrain(
+    Size(full.width, collapsed + (full.height - collapsed) * progress),
+  );
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) =>
+      _visible(super.computeDryLayout(constraints), constraints);
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    size = _visible(size, constraints);
   }
 }
 

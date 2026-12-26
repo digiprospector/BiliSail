@@ -186,6 +186,28 @@ Future<TestGesture> _startTrackpadPan(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a fling above the closing info panel pages immediately', (
+    tester,
+  ) async {
+    final pager = await _pumpFeaturedPager(tester);
+    final commands = tester.widget<PlaybackPageCommands>(
+      find.byType(PlaybackPageCommands).first,
+    );
+    commands.toggleInfo();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CloseButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    const start = Offset(180, 280);
+    final panel = find.byKey(const ValueKey('featured-info-panel'));
+    expect(tester.getTopLeft(panel).dy, greaterThan(start.dy));
+    await tester.flingFrom(start, const Offset(0, -206), 1600);
+    await tester.pumpAndSettle();
+    expect(pager.page, 1);
+    expect(find.byKey(const ValueKey('playing-1')), findsOneWidget);
+    expect(panel, findsNothing);
+  });
+
   testWidgets(
     'TV economy keeps current featured playback and releases speculative neighbors',
     (tester) async {

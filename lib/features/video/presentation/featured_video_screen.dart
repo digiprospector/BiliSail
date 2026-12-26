@@ -799,7 +799,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
           builder: (progress, child) => ClipRect(
             child: Stack(
               children: [
-                if (!wide)
+                if (!wide && info != null)
                   Positioned.fill(
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
@@ -807,6 +807,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                     ),
                   ),
                 Positioned(
+                  key: const ValueKey('featured-panel-position'),
                   right: 0,
                   left: wide ? null : 0,
                   top: wide || _television ? 0 : null,

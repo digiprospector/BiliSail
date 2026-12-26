@@ -84,9 +84,46 @@ void main() {
     );
     await tester.tap(find.text('收起'));
     await tester.pump();
-    expect(tester.getSize(body()).height, before);
+    expect(tester.getSize(body()).height, greaterThan(before));
     await tester.pumpAndSettle();
+    expect(tester.getSize(body()).height, before);
     expect(tester.getSize(find.byType(DisclosureText)).height, before);
+  });
+
+  testWidgets('collapse clips full lines until settled and can reverse', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      DynamicPost(id: 'clip', text: List.filled(14, '正文').join('\n')),
+    );
+    final area = find.byType(DisclosureText);
+    final small = tester.getSize(area).height;
+    await tester.tap(find.text('展开全文'));
+    await tester.pumpAndSettle();
+    final full = tester.getSize(area).height;
+    await tester.tap(find.text('收起'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 48));
+    final partial = tester.getSize(area).height;
+    expect(partial, inExclusiveRange(small, full));
+    expect(tester.getSize(body()).height, full);
+    expect(
+      tester.renderObject<RenderParagraph>(body()).didExceedMaxLines,
+      isFalse,
+    );
+    await tester.tap(find.text('展开全文'));
+    await tester.pump();
+    expect(tester.getSize(area).height, closeTo(partial, .01));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(area).height, full);
+    await tester.tap(find.text('收起'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(area).height, small);
+    expect(
+      tester.renderObject<RenderParagraph>(body()).didExceedMaxLines,
+      isTrue,
+    );
   });
 
   testWidgets(
