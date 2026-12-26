@@ -183,6 +183,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(tvSafeInsetPercent: value));
   Future<void> setPredictiveBackEnabled(bool value) =>
       update((current) => current.copyWith(predictiveBackEnabled: value));
+  Future<void> setTransitionAnimations(bool value) =>
+      update((current) => current.copyWith(transitionAnimations: value));
   Future<void> setCloseTabOnMiddleClick(bool value) =>
       update((current) => current.copyWith(closeTabOnMiddleClick: value));
   Future<void> setCloseTabOnRightClick(bool value) =>

@@ -173,6 +173,7 @@ final class AppSettings {
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
@@ -302,6 +303,7 @@ final class AppSettings {
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
@@ -423,6 +425,7 @@ final class AppSettings {
   final TvResourceMode tvResourceMode;
   final int tvSafeInsetPercent;
   final bool predictiveBackEnabled;
+  final bool transitionAnimations;
   final bool closeTabOnMiddleClick;
   final bool closeTabOnRightClick;
   final bool closeTabOnDoubleClick;
@@ -605,6 +608,7 @@ final class AppSettings {
     TvResourceMode? tvResourceMode,
     int? tvSafeInsetPercent,
     bool? predictiveBackEnabled,
+    bool? transitionAnimations,
     bool? closeTabOnMiddleClick,
     bool? closeTabOnRightClick,
     bool? closeTabOnDoubleClick,
@@ -722,6 +726,7 @@ final class AppSettings {
     tvResourceMode: tvResourceMode ?? this.tvResourceMode,
     tvSafeInsetPercent: tvSafeInsetPercent ?? this.tvSafeInsetPercent,
     predictiveBackEnabled: predictiveBackEnabled ?? this.predictiveBackEnabled,
+    transitionAnimations: transitionAnimations ?? this.transitionAnimations,
     closeTabOnMiddleClick: closeTabOnMiddleClick ?? this.closeTabOnMiddleClick,
     closeTabOnRightClick: closeTabOnRightClick ?? this.closeTabOnRightClick,
     closeTabOnDoubleClick: closeTabOnDoubleClick ?? this.closeTabOnDoubleClick,

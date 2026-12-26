@@ -9,6 +9,7 @@ import 'package:bilisail/features/settings/domain/shortcut_settings.dart';
 import 'package:bilisail/features/settings/presentation/settings_screen.dart';
 import 'package:bilisail/shared/ui/android_audio_output_settings.dart';
 import 'package:bilisail/shared/ui/app_notice.dart';
+import 'package:bilisail/shared/ui/app_transitions.dart';
 import 'package:bilisail/shared/ui/settings_group.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -459,6 +460,66 @@ void main() {
   });
 
   for (final failSave in [false, true]) {
+    testWidgets(
+      'transition toggle applies or rolls back (failure: $failSave)',
+      (tester) async {
+        final repository = _SettingsRepository()..failSave = failSave;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              settingsRepositoryProvider.overrideWithValue(repository),
+            ],
+            child: Consumer(
+              builder: (_, ref, child) => AppTransitionScope(
+                enabled:
+                    ref
+                        .watch(settingsControllerProvider)
+                        .value
+                        ?.transitionAnimations ??
+                    true,
+                child: child!,
+              ),
+              child: const MaterialApp(
+                builder: AppNoticeHost.builder,
+                home: Scaffold(body: SettingsScreen()),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final button = find.byKey(
+          const ValueKey('settings-category-appearance'),
+        );
+        final directoryX = tester.getTopLeft(button).dx;
+        await tester.tap(button);
+        await tester.pump();
+        final detail = find.byKey(const ValueKey('settings-detail-pages'));
+        final entering = tester.getTopLeft(detail).dx;
+        await tester.pumpAndSettle();
+        expect(entering - tester.getTopLeft(detail).dx, closeTo(16, .1));
+        final toggle = find.widgetWithText(SwitchListTile, '全局过渡动画');
+        await tester.ensureVisible(toggle);
+        await tester.pumpAndSettle();
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(repository.settings.transitionAnimations, failSave);
+        expect(repository.settings.predictiveBackEnabled, isTrue);
+        expect(tester.widget<SwitchListTile>(toggle).value, failSave);
+        if (failSave) expect(find.text('设置保存失败，请重试'), findsOneWidget);
+        await tester.tap(find.byType(BackButton));
+        await tester.pump();
+        expect(
+          tester.getTopLeft(button).dx,
+          closeTo(directoryX - (failSave ? 12 : 0), .1),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(button).dx, directoryX);
+      },
+    );
+
     testWidgets('full text tooltips save or roll back (failure: $failSave)', (
       tester,
     ) async {

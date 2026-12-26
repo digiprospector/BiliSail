@@ -175,6 +175,7 @@ void main() {
           autoCollapsePlaybackSidebar: true,
           videoCardHoverPlayback: !defaults.videoCardHoverPlayback,
           fullTextTooltips: !defaults.fullTextTooltips,
+          transitionAnimations: false,
           quickFavorite: !defaults.quickFavorite,
           continuousPlayback: true,
           continuousRelatedPlayback: true,
@@ -285,6 +286,7 @@ void main() {
           settings.fullTextTooltips,
           fullTextTooltipsForPlatform(platform),
         );
+        expect(settings.transitionAnimations, isTrue);
         expect(
           settings.videoCardHoverPlayback,
           defaults.videoCardHoverPlayback,

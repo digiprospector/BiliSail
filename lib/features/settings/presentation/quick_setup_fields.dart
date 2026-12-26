@@ -4,6 +4,7 @@ import '../../../core/platform/window_size_policy.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/mobile_mini_player_settings.dart';
 import '../../../shared/ui/settings_group.dart';
 import '../../../shared/ui/television_step_slider.dart';
@@ -171,7 +172,14 @@ class QuickSetupFields extends StatelessWidget {
           ],
         ),
       ),
-      if (expanded) ...children,
+      AppReveal(
+        child: expanded
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              )
+            : null,
+      ),
     ],
   );
 

@@ -10,6 +10,7 @@ import '../../../shared/ui/television_text_field.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/user.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../../../shared/ui/page_tab_style.dart';
 import '../../../shared/ui/page_toolbar.dart';
@@ -391,7 +392,13 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                                   ),
                                 );
                                 if (!wide) {
-                                  return selectedId == null ? list : thread;
+                                  return ContentTransition(
+                                    identity: selectedId,
+                                    motion: selectedId == null
+                                        ? ContentMotion.back
+                                        : ContentMotion.forward,
+                                    child: selectedId == null ? list : thread,
+                                  );
                                 }
                                 return Row(
                                   children: [
@@ -400,7 +407,13 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                                       child: list,
                                     ),
                                     const VerticalDivider(width: 1),
-                                    Expanded(child: thread),
+                                    Expanded(
+                                      child: ContentTransition(
+                                        identity: selectedId,
+                                        motion: ContentMotion.replace,
+                                        child: thread,
+                                      ),
+                                    ),
                                   ],
                                 );
                               },

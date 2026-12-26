@@ -14,6 +14,7 @@ import 'android_interface_host.dart';
 import '../shared/ui/app_dialog.dart';
 import '../shared/ui/full_text_tooltip.dart';
 import '../shared/ui/responsive_layout_scope.dart';
+import '../shared/ui/app_transitions.dart';
 import '../core/platform/desktop_window_chrome.dart';
 import '../core/platform/detached_playback_window.dart';
 import '../core/platform/window_service.dart';
@@ -676,7 +677,10 @@ class _BiliAppState extends ConsumerState<BiliApp> {
       automaticFactor: widget.automaticInterfaceScale,
       child: FullTextTooltipScope(
         enabled: settings.fullTextTooltips,
-        child: app,
+        child: AppTransitionScope(
+          enabled: settings.transitionAnimations,
+          child: app,
+        ),
       ),
     );
   }

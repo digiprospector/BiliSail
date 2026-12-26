@@ -376,6 +376,38 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
+  testWidgets('only the quick setup form moves between steps and review', (
+    tester,
+  ) async {
+    final repo = _Repository();
+    await _show(tester, repo, size: const Size(1300, 900));
+    final frame = _key('quick-preview-frame');
+    final next = _key('quick-next');
+    await tester.tap(next);
+    await tester.pump();
+    final title = find.text('让首页更合心意');
+    final start = tester.getTopLeft(title);
+    final preview = tester.getRect(frame);
+    final button = tester.getRect(next);
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(tester.getTopLeft(title).dx, lessThan(start.dx));
+    expect(tester.getRect(frame), preview);
+    expect(tester.getRect(next), button);
+    await tester.tap(find.text('上一步'));
+    await tester.pump();
+    final form = _key('quick-more');
+    final returning = tester.getTopLeft(form).dx;
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(form).dx, greaterThan(returning));
+    await tester.tap(_key('quick-review'));
+    await tester.pump();
+    final edit = _key('quick-edit-appearance');
+    final reviewStart = tester.getTopLeft(edit).dx;
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(edit).dx, lessThan(reviewStart));
+    expect(repo.writes, 0);
+  });
+
   testWidgets('rotation keeps theme preview and step without applying early', (
     tester,
   ) async {

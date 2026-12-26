@@ -15,6 +15,7 @@ import '../../../shared/ui/mobile_mini_player_settings.dart';
 import '../../../shared/ui/network_quality_settings.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/danmaku_settings_controls.dart';
 import '../../../shared/ui/page_tab_style.dart';
 import '../../../shared/ui/page_toolbar.dart';
@@ -222,17 +223,21 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             children: [
               if (back != null && !integrated) BackButton(onPressed: back),
               Expanded(
-                child: Text(
-                  showCategory
-                      ? _category.directoryLabel
-                      : integrated
-                      ? '全部分类'
-                      : '设置',
-                  key: const ValueKey('settings-page-title'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+                child: ContentTransition(
+                  identity: showCategory ? _category.directoryEntry : null,
+                  motion: ContentMotion.label,
+                  child: Text(
+                    showCategory
+                        ? _category.directoryLabel
+                        : integrated
+                        ? '全部分类'
+                        : '设置',
+                    key: const ValueKey('settings-page-title'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
@@ -326,10 +331,14 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (wide && !integrated)
           Padding(
             padding: const EdgeInsets.only(top: 18, bottom: 12),
-            child: Text(
-              _category.directoryLabel,
-              style: Theme.of(context).textTheme.titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w600),
+            child: ContentTransition(
+              identity: _category.directoryEntry,
+              motion: ContentMotion.label,
+              child: Text(
+                _category.directoryLabel,
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
         if (_category.directoryEntry == SettingsCategory.danmaku)
@@ -337,7 +346,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         Expanded(key: const ValueKey('settings-pages'), child: _content()),
       ],
     );
-    return Center(
+    final layout = Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1112),
         child: Padding(
@@ -366,7 +375,11 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   maintainState: true,
                   child: WorkspaceActivity(
                     active: active && !index,
-                    child: pages,
+                    child: ContentTransition(
+                      identity: wide ? _category.directoryEntry : null,
+                      motion: ContentMotion.replace,
+                      child: pages,
+                    ),
                   ),
                 ),
               ),
@@ -374,6 +387,11 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ),
       ),
+    );
+    return ContentTransition(
+      identity: index,
+      motion: index ? ContentMotion.back : ContentMotion.forward,
+      child: layout,
     );
   }
 
@@ -967,6 +985,12 @@ final class _SettingsCategoryPageState
         const Text(
           '自动跟随桌面或系统缩放。手动倍率基于平台原有的界面大小。',
           style: TextStyle(fontSize: 12),
+        ),
+        _toggle(
+          '全局过渡动画',
+          s.transitionAnimations,
+          controller.setTransitionAnimations,
+          '为设置、评论、私信、精选面板和操作提示等添加过渡。关闭后保留原有翻页、滚动和播放器动效。',
         ),
         _toggle(
           '显示全文提示',

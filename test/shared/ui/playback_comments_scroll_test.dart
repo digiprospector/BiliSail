@@ -300,7 +300,15 @@ void main() {
         main.jumpTo(200);
         await tester.pumpAndSettle();
         final heightBefore = _height(tester);
+        final listX = tester.getTopLeft(_list()).dx;
+        final composer = find.byType(TextField).last;
+        final composerRect = tester.getRect(composer);
         await controller.openReplies(root);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(tester.getTopLeft(_list()).dx, greaterThan(listX));
+        expect(tester.getRect(composer), composerRect);
+        expect(_height(tester), heightBefore);
         await tester.pumpAndSettle();
         expect(_height(tester), heightBefore);
         final replies = tester.widget<ListView>(_list()).controller!;
@@ -332,6 +340,9 @@ void main() {
         expect(replies.offset, 0);
         expect(_height(tester), 390 * 9 / 16);
         controller.closeReplies();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(tester.getTopLeft(_list()).dx, lessThan(listX));
         await tester.pumpAndSettle();
         expect(main.offset, closeTo(200, .01));
         await controller.openReplies(root);

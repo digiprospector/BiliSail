@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/presentation/television_scope.dart';
 import '../../../shared/ui/app_dialog.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/bili_theme.dart';
 import '../application/settings_controller.dart';
 import '../domain/app_settings.dart';
@@ -53,6 +54,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
   final _expanded = <QuickSetupStep, bool>{};
   final _narrowScroll = ScrollController(keepScrollOffset: false);
   QuickSetupStep _step = QuickSetupStep.appearance;
+  bool _backwards = false;
   bool _review = false,
       _editingReview = false,
       _saving = false,
@@ -78,6 +80,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
     if (_saving) return;
     setState(() {
       _visited.add(_step);
+      _backwards = _review || next.index < _step.index;
       _step = next;
       _review = false;
       _editingReview = editing;
@@ -363,7 +366,14 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
     bool wide,
     double scale,
   ) {
-    if (_review && !wide) return _reviewBody(context);
+    Widget transition(Widget child) => ContentTransition(
+      identity: (_step, _review),
+      motion: !_review && _backwards
+          ? ContentMotion.back
+          : ContentMotion.forward,
+      child: child,
+    );
+    if (_review && !wide) return transition(_reviewBody(context));
     final spacious = wide && bounds.maxHeight >= 680 * scale;
     // Only automatic disclosure follows the window. Keep explicit choices
     // when resizing, revisiting a step or returning from the review.
@@ -409,9 +419,11 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
           ),
           SizedBox(
             width: formWidth,
-            child: _review
-                ? _reviewBody(context)
-                : SingleChildScrollView(key: ValueKey(_step), child: fields),
+            child: transition(
+              _review
+                  ? _reviewBody(context)
+                  : SingleChildScrollView(key: ValueKey(_step), child: fields),
+            ),
           ),
         ],
       );
@@ -420,7 +432,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
       color: colors.surfaceContainerLow,
       child: Center(child: preview),
     );
-    return Column(
+    final narrow = Column(
       children: [
         Material(
           color: colors.surfaceContainerLow,
@@ -456,11 +468,17 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
           child: SingleChildScrollView(
             key: ValueKey(_step),
             controller: _narrowScroll,
-            child: Column(children: [if (_previewOpen) stage, fields]),
+            child: Column(
+              children: [
+                AppReveal(child: _previewOpen ? stage : null),
+                fields,
+              ],
+            ),
           ),
         ),
       ],
     );
+    return transition(narrow);
   }
 
   Widget _footer(BuildContext context, bool compact) {
