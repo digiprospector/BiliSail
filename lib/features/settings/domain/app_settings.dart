@@ -16,6 +16,7 @@ import '../../../domain/audio_quality.dart';
 import '../../../domain/live_stream_preference.dart';
 import '../../../domain/media_cdn.dart';
 import '../../../domain/playback_mode.dart';
+import '../../../domain/playback_network.dart';
 import '../../../domain/playback_progress_reporting.dart';
 import 'shortcut_settings.dart';
 import '../../../domain/recommendation_settings.dart';
@@ -177,6 +178,7 @@ final class AppSettings {
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
     this.showFeaturedNavigation = true,
+    this.showSidebarInPlaybackTabs = false,
     this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
     this.wideTabAlignment = defaultWideTabAlignment,
@@ -204,6 +206,7 @@ final class AppSettings {
     this.danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
     this.autoPlay = true,
     this.featuredAutoPlay = true,
+    this.featuredAutoAdvance = false,
     this.backgroundPlayback = true,
     this.mobileMiniPlayerMode = MobileMiniPlayerMode.inApp,
     this.autoMiniPlayerOnBack = false,
@@ -231,10 +234,13 @@ final class AppSettings {
     this.playerShrinkVideo = true,
     this.preferredQuality = 80,
     this.preferredLiveQuality = networkLiveQuality,
+    this.preferredMobileQuality = 80,
+    this.preferredMobileLiveQuality = originalLiveQuality,
     this.liveStreamPreference = LiveStreamPreference.automatic,
     this.preferredAudioQuality = AudioQualityPreference.aac192,
     this.preferredVideoCodec = VideoCodecPreference.h264,
     this.mediaCdn = MediaCdnPreference.automatic,
+    this.directedTrafficEnabled = false,
     this.videoDecoding = VideoDecodingPreference.automatic,
     this.windowsHdrSwitch = WindowsHdrSwitch.off,
     this.playbackBackend = PlaybackBackendPreference.mediaKit,
@@ -301,6 +307,7 @@ final class AppSettings {
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
     this.showFeaturedNavigation = true,
+    this.showSidebarInPlaybackTabs = false,
     this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
     this.wideTabAlignment = defaultWideTabAlignment,
@@ -344,6 +351,7 @@ final class AppSettings {
        danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
        autoPlay = true,
        featuredAutoPlay = true,
+       featuredAutoAdvance = false,
        backgroundPlayback = true,
        autoMiniPlayerOnBack = false,
        allowAudioMixing = false,
@@ -357,10 +365,13 @@ final class AppSettings {
        showCollapsedProgress = true,
        preferredQuality = 80,
        preferredLiveQuality = networkLiveQuality,
+       preferredMobileQuality = 80,
+       preferredMobileLiveQuality = originalLiveQuality,
        liveStreamPreference = LiveStreamPreference.automatic,
        preferredAudioQuality = AudioQualityPreference.aac192,
        preferredVideoCodec = VideoCodecPreference.h264,
        mediaCdn = MediaCdnPreference.automatic,
+       directedTrafficEnabled = false,
        videoDecoding = VideoDecodingPreference.automatic,
        windowsHdrSwitch = WindowsHdrSwitch.off,
        playbackBackend = PlaybackBackendPreference.mediaKit,
@@ -417,6 +428,7 @@ final class AppSettings {
   final bool closeTabOnDoubleClick;
   final NavigationBarMode navigationBarMode;
   final bool showFeaturedNavigation;
+  final bool showSidebarInPlaybackTabs;
   final bool fullTextTooltips;
   final SidebarStyle sidebarStyle;
   final WideTabAlignment wideTabAlignment;
@@ -464,6 +476,7 @@ final class AppSettings {
   final ({int mode, int color, bool colorful}) danmakuSendStyle;
   final bool autoPlay;
   final bool featuredAutoPlay;
+  final bool featuredAutoAdvance;
   final bool backgroundPlayback;
   final MobileMiniPlayerMode mobileMiniPlayerMode;
   final bool autoMiniPlayerOnBack;
@@ -489,10 +502,29 @@ final class AppSettings {
   final bool playerShrinkVideo;
   final int preferredQuality;
   final int preferredLiveQuality;
+  final int preferredMobileQuality;
+  final int preferredMobileLiveQuality;
+
+  int get wifiLiveQuality => preferredLiveQuality == networkLiveQuality
+      ? originalLiveQuality
+      : preferredLiveQuality;
+
   final LiveStreamPreference liveStreamPreference;
   final AudioQualityPreference preferredAudioQuality;
   final VideoCodecPreference preferredVideoCodec;
   final MediaCdnPreference mediaCdn;
+  final bool directedTrafficEnabled;
+
+  MediaCdnPolicy mediaCdnFor(PlaybackNetwork? network) {
+    if (directedTrafficEnabled &&
+        network == PlaybackNetwork.mobile &&
+        (mediaCdn == MediaCdnPreference.automatic ||
+            mediaCdn == MediaCdnPreference.regular)) {
+      return const DirectedTrafficCdn();
+    }
+    return mediaCdn;
+  }
+
   final VideoDecodingPreference videoDecoding;
   final WindowsHdrSwitch windowsHdrSwitch;
   final PlaybackBackendPreference playbackBackend;
@@ -578,6 +610,7 @@ final class AppSettings {
     bool? closeTabOnDoubleClick,
     NavigationBarMode? navigationBarMode,
     bool? showFeaturedNavigation,
+    bool? showSidebarInPlaybackTabs,
     bool? fullTextTooltips,
     SidebarStyle? sidebarStyle,
     WideTabAlignment? wideTabAlignment,
@@ -604,6 +637,7 @@ final class AppSettings {
     ({int mode, int color, bool colorful})? danmakuSendStyle,
     bool? autoPlay,
     bool? featuredAutoPlay,
+    bool? featuredAutoAdvance,
     bool? backgroundPlayback,
     MobileMiniPlayerMode? mobileMiniPlayerMode,
     bool? autoMiniPlayerOnBack,
@@ -629,10 +663,13 @@ final class AppSettings {
     bool? playerShrinkVideo,
     int? preferredQuality,
     int? preferredLiveQuality,
+    int? preferredMobileQuality,
+    int? preferredMobileLiveQuality,
     LiveStreamPreference? liveStreamPreference,
     AudioQualityPreference? preferredAudioQuality,
     VideoCodecPreference? preferredVideoCodec,
     MediaCdnPreference? mediaCdn,
+    bool? directedTrafficEnabled,
     VideoDecodingPreference? videoDecoding,
     WindowsHdrSwitch? windowsHdrSwitch,
     PlaybackBackendPreference? playbackBackend,
@@ -691,6 +728,8 @@ final class AppSettings {
     navigationBarMode: navigationBarMode ?? this.navigationBarMode,
     showFeaturedNavigation:
         showFeaturedNavigation ?? this.showFeaturedNavigation,
+    showSidebarInPlaybackTabs:
+        showSidebarInPlaybackTabs ?? this.showSidebarInPlaybackTabs,
     fullTextTooltips: fullTextTooltips ?? this.fullTextTooltips,
     sidebarStyle: sidebarStyle ?? this.sidebarStyle,
     wideTabAlignment: wideTabAlignment ?? this.wideTabAlignment,
@@ -724,6 +763,7 @@ final class AppSettings {
     danmakuSendStyle: danmakuSendStyle ?? this.danmakuSendStyle,
     autoPlay: autoPlay ?? this.autoPlay,
     featuredAutoPlay: featuredAutoPlay ?? this.featuredAutoPlay,
+    featuredAutoAdvance: featuredAutoAdvance ?? this.featuredAutoAdvance,
     backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
     mobileMiniPlayerMode: mobileMiniPlayerMode ?? this.mobileMiniPlayerMode,
     autoMiniPlayerOnBack: autoMiniPlayerOnBack ?? this.autoMiniPlayerOnBack,
@@ -772,10 +812,16 @@ final class AppSettings {
     swipeVolumeTarget: swipeVolumeTarget ?? this.swipeVolumeTarget,
     preferredQuality: preferredQuality ?? this.preferredQuality,
     preferredLiveQuality: preferredLiveQuality ?? this.preferredLiveQuality,
+    preferredMobileQuality:
+        preferredMobileQuality ?? this.preferredMobileQuality,
+    preferredMobileLiveQuality:
+        preferredMobileLiveQuality ?? this.preferredMobileLiveQuality,
     liveStreamPreference: liveStreamPreference ?? this.liveStreamPreference,
     preferredAudioQuality: preferredAudioQuality ?? this.preferredAudioQuality,
     preferredVideoCodec: preferredVideoCodec ?? this.preferredVideoCodec,
     mediaCdn: mediaCdn ?? this.mediaCdn,
+    directedTrafficEnabled:
+        directedTrafficEnabled ?? this.directedTrafficEnabled,
     videoDecoding: videoDecoding ?? this.videoDecoding,
     windowsHdrSwitch: windowsHdrSwitch ?? this.windowsHdrSwitch,
     playbackBackend: playbackBackend ?? this.playbackBackend,
@@ -834,6 +880,7 @@ final class AppSettings {
   );
   // Live qn values are independent of VOD; zero asks the server to choose.
   static const networkLiveQuality = -1;
+  static const originalLiveQuality = 10000;
   static const liveQualityOptions = {
     networkLiveQuality: '随网络（默认）',
     0: '自动',
@@ -841,7 +888,7 @@ final class AppSettings {
     150: '高清',
     250: '超清',
     400: '蓝光',
-    10000: '原画',
+    originalLiveQuality: '原画',
     15000: '2K',
     20000: '4K',
     30000: '杜比',
@@ -915,6 +962,15 @@ final class AppSettings {
       preferredLiveQuality: liveQualityOptions.containsKey(preferredLiveQuality)
           ? preferredLiveQuality
           : networkLiveQuality,
+      preferredMobileQuality:
+          supportedQualities.contains(preferredMobileQuality)
+          ? preferredMobileQuality
+          : 80,
+      preferredMobileLiveQuality:
+          preferredMobileLiveQuality != networkLiveQuality &&
+              liveQualityOptions.containsKey(preferredMobileLiveQuality)
+          ? preferredMobileLiveQuality
+          : originalLiveQuality,
       liveStreamPreference: LiveStreamPreference.fromJson(
         liveStreamPreference.toJson(),
       ),

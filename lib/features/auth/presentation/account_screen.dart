@@ -16,6 +16,8 @@ import '../application/account_overview_controller.dart';
 import '../application/auth_controller.dart';
 import '../domain/account_overview.dart';
 import '../domain/auth_repository.dart';
+import 'app_client_label.dart';
+import 'sign_out_confirmation.dart';
 
 enum AccountContentTab {
   history,
@@ -74,7 +76,7 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
         auth: auth,
         overview: overview,
         onLogin: () => widget.onLogin(),
-        onLogout: () => ref.read(authControllerProvider.notifier).signOut(),
+        onLogout: () => confirmSignOut(context, ref),
         onRetry: () => ref.invalidate(accountOverviewProvider),
         onOpenProfile: id == null || widget.onNavigate == null
             ? null
@@ -439,14 +441,31 @@ class _AccountIdentity extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Tooltip(
-                      message: signedIn ? auth.userName ?? '我的账号' : '未登录',
-                      child: Text(
-                        signedIn ? auth.userName ?? '我的账号' : '未登录',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Tooltip(
+                            message: signedIn ? auth.userName ?? '我的账号' : '未登录',
+                            child: Text(
+                              signedIn ? auth.userName ?? '我的账号' : '未登录',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium,
+                            ),
+                          ),
+                        ),
+                        if (signedIn) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              auth.clientLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     const SizedBox(height: 3),
                     if (signedIn) ...[

@@ -12,6 +12,7 @@ import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../shared/ui/android_audio_output_settings.dart';
 import '../../../shared/ui/mobile_mini_player_settings.dart';
+import '../../../shared/ui/network_quality_settings.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/danmaku_settings_controls.dart';
@@ -1066,6 +1067,14 @@ final class _SettingsCategoryPageState
         '设为 0 时不限制播放标签页数量。后台打开的播放标签也计入容量，调低上限不会关闭已有标签。',
         style: TextStyle(fontSize: 12),
       ),
+      _toggle(
+        '在播放标签页显示侧边栏',
+        s.showSidebarInPlaybackTabs,
+        s.navigationMode == WorkspaceNavigationMode.multipleTabs
+            ? controller.setShowSidebarInPlaybackTabs
+            : null,
+        '仅在多标签页模式的侧边栏布局下生效，沿用浏览页的侧栏样式和收起状态。',
+      ),
       if (defaultTargetPlatform == TargetPlatform.android)
         _toggle(
           '预测式返回动画',
@@ -1180,8 +1189,14 @@ final class _SettingsCategoryPageState
         value: s.playbackMode,
         choices: {for (final mode in PlaybackMode.values) mode: mode.label},
         menu: true,
-        subtitle: '列表循环遵循当前播放顺序，随机播放时每轮重新打乱视频，分 P 顺序不变。精选页始终单集循环。',
+        subtitle: '列表循环遵循当前播放顺序，随机播放时每轮重新打乱视频，分 P 顺序不变。精选和上下滑单独设置。',
         onChanged: (mode) => _save(() => controller.setPlaybackMode(mode)),
+      ),
+      _toggle(
+        '精选／上下滑自动连播',
+        s.featuredAutoAdvance,
+        controller.setFeaturedAutoAdvance,
+        '播完自动播放下一条，关闭时循环当前视频',
       ),
       _toggle(
         '连续播放相关视频',
@@ -1244,21 +1259,29 @@ final class _SettingsCategoryPageState
 
   List<Widget> _quality(AppSettings s, SettingsController controller) => [
     SettingsGroup('清晰度', [
-      _choices(
-        '视频默认清晰度',
-        s.preferredQuality,
-        videoQualityOptions,
-        controller.setPreferredQuality,
-        menu: true,
-      ),
-      const Text('按接口返回的可用清晰度选择；权限和片源限制仍适用', style: TextStyle(fontSize: 12)),
-      _choices(
-        '直播默认清晰度',
-        s.preferredLiveQuality,
-        AppSettings.liveQualityOptions,
-        controller.setPreferredLiveQuality,
-        menu: true,
-      ),
+      if (ref.watch(networkQualitySupportedProvider) &&
+          !TelevisionScope.active(context))
+        NetworkQualitySettings(
+          settings: s,
+          onUpdate: (change) => _save(() => controller.update(change)),
+        )
+      else ...[
+        _choices(
+          '视频默认清晰度',
+          s.preferredQuality,
+          videoQualityOptions,
+          controller.setPreferredQuality,
+          menu: true,
+        ),
+        const Text('按接口返回的可用清晰度选择；权限和片源限制仍适用', style: TextStyle(fontSize: 12)),
+        _choices(
+          '直播默认清晰度',
+          s.preferredLiveQuality,
+          AppSettings.liveQualityOptions,
+          controller.setPreferredLiveQuality,
+          menu: true,
+        ),
+      ],
       ListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('直播流偏好'),

@@ -14,6 +14,8 @@ final settingsRepositoryProvider = Provider<SettingsRepository>(
       throw UnimplementedError('SettingsRepository must be provided by app'),
 );
 
+final networkQualitySupportedProvider = Provider<bool>((ref) => false);
+
 final settingsDefaultsProvider = Provider<AppSettings>(
   (ref) => const AppSettings.defaults(),
 );
@@ -126,6 +128,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(navigationBarMode: value));
   Future<void> setShowFeaturedNavigation(bool value) =>
       update((current) => current.copyWith(showFeaturedNavigation: value));
+  Future<void> setShowSidebarInPlaybackTabs(bool value) =>
+      update((current) => current.copyWith(showSidebarInPlaybackTabs: value));
   Future<void> setFullTextTooltips(bool value) =>
       update((current) => current.copyWith(fullTextTooltips: value));
   Future<void> setSidebarStyle(SidebarStyle value) =>
@@ -272,6 +276,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(autoPlay: value));
   Future<void> setFeaturedAutoPlay(bool value) =>
       update((current) => current.copyWith(featuredAutoPlay: value));
+
+  Future<void> setFeaturedAutoAdvance(bool value) =>
+      update((current) => current.copyWith(featuredAutoAdvance: value));
   Future<void> setBackgroundPlayback(bool value) =>
       update((current) => current.copyWith(backgroundPlayback: value));
 

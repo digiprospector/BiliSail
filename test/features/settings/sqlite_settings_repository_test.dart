@@ -155,7 +155,7 @@ void main() {
           final saved = jsonDecode(
             (await database.readSetting('preferences.v1'))!,
           ) as Map<String, Object?>;
-          expect(saved['schemaVersion'], 85);
+          expect(saved['schemaVersion'], 90);
           expect(saved['androidInterfaceMode'], mode.name);
           expect(saved['tvResourceMode'], resources.name);
           expect(saved['tvSafeInsetPercent'], inset);
@@ -450,7 +450,7 @@ void main() {
         final snapshot = jsonDecode(
           (await database.readSetting('preferences.v1'))!,
         ) as Map<String, Object?>;
-        expect(snapshot['schemaVersion'], 85);
+        expect(snapshot['schemaVersion'], 90);
         expect(snapshot['wheelScrollAnimation'], mode.name);
       }
       expect(database.schemaVersion, 4);
@@ -1345,6 +1345,61 @@ void main() {
     },
   );
   test(
+    'mobile defaults start equal and migrate independently of Wi-Fi',
+    () async {
+      final defaults = await repository.load();
+      expect(defaults.directedTrafficEnabled, isFalse);
+      expect(defaults.preferredMobileQuality, defaults.preferredQuality);
+      expect(defaults.preferredMobileLiveQuality, defaults.wifiLiveQuality);
+      for (final live in [-1, 0, 250, 10000]) {
+        await database.writeSetting(
+          'preferences.v1',
+          jsonEncode({
+            'schemaVersion': 86,
+            'preferredQuality': 120,
+            'preferredLiveQuality': live,
+          }),
+        );
+        final old = await repository.load();
+        expect(old.directedTrafficEnabled, isFalse);
+        expect(old.preferredMobileQuality, 120);
+        expect(old.preferredMobileLiveQuality, live == -1 ? 10000 : live);
+        await repository.save(
+          old.copyWith(
+            directedTrafficEnabled: true,
+            preferredMobileQuality: 32,
+            preferredMobileLiveQuality: 0,
+            preferredLiveQuality: 400,
+          ),
+        );
+        final saved = await repository.load();
+        expect(saved.preferredQuality, 120);
+        expect(saved.directedTrafficEnabled, isTrue);
+        expect(saved.preferredMobileQuality, 32);
+        expect(saved.wifiLiveQuality, 400);
+        expect(saved.preferredMobileLiveQuality, 0);
+      }
+      await database.writeSetting(
+        'preferences.v1',
+        jsonEncode({
+          'schemaVersion': 87,
+          'preferredQuality': 64,
+          'preferredLiveQuality': 150,
+          'directedTrafficEnabled': 'true',
+          'preferredMobileQuality': 999,
+          'preferredMobileLiveQuality': -1,
+        }),
+      );
+      final invalid = await repository.load();
+      expect(invalid.directedTrafficEnabled, isFalse);
+      expect(invalid.preferredMobileQuality, 80);
+      expect(invalid.preferredMobileLiveQuality, 10000);
+      expect(invalid.preferredQuality, 64);
+      expect(invalid.preferredLiveQuality, 150);
+    },
+  );
+
+  test(
     'live quality migrates independently and survives save and reload',
     () async {
       expect(
@@ -1478,7 +1533,7 @@ void main() {
           final snapshot = jsonDecode(
             (await database.readSetting('preferences.v1'))!,
           ) as Map<String, Object?>;
-          expect(snapshot['schemaVersion'], 85);
+          expect(snapshot['schemaVersion'], 90);
           expect(snapshot['playerDoubleTapAction'], action.name);
         }
         expect(database.schemaVersion, 4);
@@ -1724,7 +1779,7 @@ void main() {
       final snapshot = jsonDecode(
         (await database.readSetting('preferences.v1'))!,
       );
-      expect(snapshot['schemaVersion'], 85);
+      expect(snapshot['schemaVersion'], 90);
       expect(snapshot['playbackTabLimit'], expected);
     }
   });
@@ -1782,7 +1837,7 @@ void main() {
       expect(migrated.systemFontFamily, 'Microsoft YaHei');
       expect(jsonDecode((await database.readSetting('preferences.v1'))!), {
         ...legacy,
-        'schemaVersion': 85,
+        'schemaVersion': 90,
         'font': 'douyinSans',
       });
 
@@ -1980,6 +2035,27 @@ void main() {
       }
     },
   );
+  test('featured auto advance is opt-in and independent of autoplay', () async {
+    expect((await repository.load()).featuredAutoAdvance, isFalse);
+    for (final fields in <Map<String, Object?>>[
+      {'schemaVersion': 85},
+      {'schemaVersion': 86, 'featuredAutoAdvance': 'invalid'},
+    ]) {
+      await database.writeSetting('preferences.v1', jsonEncode(fields));
+      final legacy = await repository.load();
+      expect(legacy.featuredAutoAdvance, isFalse);
+      await repository.save(
+        legacy.copyWith(featuredAutoAdvance: true, featuredAutoPlay: false),
+      );
+      final saved = await SqliteSettingsRepository(database).load();
+      expect(saved.featuredAutoAdvance, isTrue);
+      expect(saved.featuredAutoPlay, isFalse);
+      expect(saved.playbackMode, legacy.playbackMode);
+      await repository.save(saved.copyWith(featuredAutoAdvance: false));
+      expect((await repository.load()).featuredAutoAdvance, isFalse);
+    }
+  });
+
   test('featured autoplay defaults on and persists independently', () async {
     expect((await repository.load()).featuredAutoPlay, isTrue);
     for (final fields in <Map<String, Object?>>[

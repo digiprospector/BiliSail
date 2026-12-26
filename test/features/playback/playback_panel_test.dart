@@ -14,6 +14,7 @@ import '../../support/input_test_app.dart';
 import '../../support/detached_window_fake.dart';
 
 import 'package:bilisail/app/platform_defaults.dart';
+import 'package:bilisail/domain/playback_network.dart';
 import 'package:bilisail/app/workspace_playback_window.dart';
 import 'package:bilisail/core/platform/detached_playback_window.dart';
 import 'package:bilisail/core/presentation/workspace_activity.dart';
@@ -93,6 +94,38 @@ part 'television_playback_cases.dart';
 final _composerScopeProvider = Provider<String>((ref) => 'root');
 
 void main() {
+  testWidgets(
+    'mobile handover offers a voluntary downgrade only for the current network',
+    (tester) async {
+      final network = ValueNotifier(PlaybackNetwork.wifi);
+      final engine = _FakeEngine();
+      final settings = AppSettings(preferredMobileQuality: 64);
+      final session = _session(engine, playbackNetwork: network)
+        ..configureSettings(settings);
+      addTearDown(network.dispose);
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        _app(session, _FakeWindowService(desktop: false), settings),
+      );
+      await _pumpFrames(tester);
+      final opens = engine.opens;
+      network.value = PlaybackNetwork.offline;
+      network.value = PlaybackNetwork.mobile;
+      await _pumpFrames(tester);
+      expect(engine.opens, opens);
+      expect(find.textContaining('已切换到移动数据'), findsOneWidget);
+      network.value = PlaybackNetwork.wifi;
+      await tester.tap(find.text('切到720P'));
+      await _pumpFrames(tester);
+      expect(engine.opens, opens);
+      network.value = PlaybackNetwork.mobile;
+      await _pumpFrames(tester);
+      await tester.tap(find.text('切到720P'));
+      await _pumpFrames(tester);
+      expect(session.requestedQuality, 64);
+      expect(engine.opens, opens + 1);
+    },
+  );
   for (final mode in WorkspaceNavigationMode.values) {
     testWidgets(
       'mobile mini player browses, restores and closes in ${mode.name}',
@@ -145,6 +178,18 @@ void main() {
         await _pumpFrames(tester);
         final opens = engine.opens;
         final mini = find.byKey(const ValueKey('mobile-mini-player'));
+        await _showControls(tester);
+        await tester.tap(findMaterialTooltip('收起视频信息'));
+        await _pumpFrames(tester);
+        expect(find.byType(PlaybackInfoTabs), findsNothing);
+        await tester.binding.handlePopRoute();
+        await _pumpFrames(tester);
+        expect(find.byType(PlaybackInfoTabs), findsOneWidget);
+        expect(mini, findsNothing);
+        expect(router.routeInformationProvider.value.uri.path, path);
+        expect(engine.currentSnapshot.desiredPlaying, isTrue);
+        expect(engine.opens, opens);
+
         await tester.binding.handlePopRoute();
         await _pumpFrames(tester);
         expect(mini, findsOneWidget);
@@ -554,6 +599,27 @@ void main() {
       await tester.tap(findMaterialTooltip('全屏（F）'));
       await _pumpFrames(tester);
       expect(lock, findsOneWidget);
+      expect(camera, findsOneWidget);
+      await tester.tap(findMaterialTooltip('显示视频信息和互动按钮'));
+      await _pumpFrames(tester);
+      expect(find.byType(FeaturedVideoOverlay), findsOneWidget);
+      expect(camera, findsNothing);
+      expect(title, findsNothing);
+      await tester.tap(findMaterialTooltip('更多播放选项'));
+      await tester.pumpAndSettle();
+      expect(find.text('截取当前画面'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await _showControls(tester);
+      await tester.tap(lock);
+      await _pumpFrames(tester);
+      expect(find.byType(FeaturedVideoOverlay), findsNothing);
+      await tester.binding.handlePopRoute();
+      await _pumpFrames(tester);
+      expect(window.fullScreen, isTrue);
+      expect(find.byType(FeaturedVideoOverlay), findsOneWidget);
+      await tester.tap(findMaterialTooltip('隐藏视频信息和互动按钮'));
+      await _pumpFrames(tester);
       await tester.binding.handlePopRoute();
       await _pumpFrames(tester);
       expect(find.byType(FeaturedVideoOverlay), findsNothing);
@@ -3792,6 +3858,50 @@ void main() {
     );
   }
 
+  testWidgets('live sidebar edge follows dynamic controls and holds on hover', (
+    tester,
+  ) async {
+    final session = _session(_FakeEngine());
+    addTearDown(session.close);
+    await tester.pumpWidget(
+      PlaybackInfoScope(
+        showInfo: true,
+        hasEdgeToggle: true,
+        tooltip: '收起直播信息',
+        onToggle: () {},
+        child: _app(
+          session,
+          _FakeWindowService(),
+          AppSettings(playerControlsMode: PlayerControlsMode.dynamic),
+          target: const LivePlaybackTarget('12'),
+        ),
+      ),
+    );
+    await _pumpFrames(tester);
+    final edge = findMaterialTooltip('收起右侧信息栏');
+    final controls = find.byKey(const ValueKey('player-controls'));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(-10, -10));
+    await mouse.moveTo(tester.getCenter(edge));
+    await tester.pump(const Duration(seconds: 3));
+    expect(edge.hitTestable(), findsOneWidget);
+    expect(controls.hitTestable(), findsOneWidget);
+    await mouse.moveTo(_surfacePoint(tester));
+    await tester.pump(const Duration(milliseconds: 2500));
+    expect(edge.hitTestable(), findsNothing);
+    expect(controls.hitTestable(), findsNothing);
+    await tester.pump(const Duration(milliseconds: 216));
+    expect(edge, findsNothing);
+    await mouse.moveTo(_surfacePoint(tester) + const Offset(5, 0));
+    await tester.pump();
+    expect(edge.hitTestable(), findsOneWidget);
+    await mouse.moveTo(const Offset(-10, -10));
+    await tester.pumpAndSettle();
+    expect(edge, findsNothing);
+    await mouse.removePointer();
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final width in [320.0, 999.0, 1440.0]) {
     testWidgets('video info button stays left of fullscreen at $width', (
       tester,
@@ -3846,12 +3956,20 @@ void main() {
         expect(tester.getTopRight(sidebar).dx, tester.getTopLeft(button).dx);
       }
 
+      expect(collapseEdge, findsNothing);
       await _showControls(tester);
       expectAdjacent(fullscreen);
       if (width >= 1000) {
         final player = tester.getRect(find.byType(PlaybackPanel));
         expect(tester.getRect(collapseEdge).centerRight, player.centerRight);
         expect(tester.getSize(collapseEdge), const Size(36, 56));
+        await tester.pump(const Duration(seconds: 5));
+        expect(sidebar.hitTestable(), findsNothing);
+        expect(collapseEdge.hitTestable(), findsNothing);
+        await tester.pump(const Duration(milliseconds: 216));
+        expect(collapseEdge, findsNothing);
+        await _showControls(tester);
+        expect(collapseEdge.hitTestable(), findsOneWidget);
       } else {
         expect(collapseEdge, findsNothing);
       }
@@ -3867,9 +3985,15 @@ void main() {
       expect(find.byType(PlaybackInfoTabs), findsNothing);
       if (width >= 1000) {
         await _showControls(tester);
+        final edgeCenter = tester.getCenter(expandEdge);
         await tester.tapAt(_surfacePoint(tester));
         await _pumpSurfaceTap(tester);
         expect(sidebar.hitTestable(), findsNothing);
+        expect(expandEdge, findsNothing);
+        await tester.tapAt(edgeCenter);
+        await _pumpSurfaceTap(tester);
+        expect(find.byType(PlaybackInfoTabs), findsNothing);
+        expect(expandEdge.hitTestable(), findsOneWidget);
         await tester.tap(expandEdge);
         await _pumpFrames(tester);
         expect(find.byType(PlaybackInfoTabs), findsOneWidget);
@@ -7147,14 +7271,28 @@ void main() {
         await tester.tap(fullscreen);
         await _pumpFrames(tester);
         expect(window.fullScreen, isTrue);
-        expect(hide.hitTestable(), findsNothing);
+        expect(hide.hitTestable(), findsOneWidget);
         expect(show.hitTestable(), findsNothing);
+        expect(title.hitTestable(), findsOneWidget);
+        expect(comments.hitTestable(), findsOneWidget);
+        expectDockedAt(tester.getTopLeft(controls).dy - 4);
         await tapSurface();
         expect(controls.hitTestable(), findsNothing);
+        expectDockedAt(tester.getBottomLeft(overlay).dy - 12);
         await mouse.moveTo(_surfacePoint(tester));
         await _pumpFrames(tester);
         expect(controls.hitTestable(), findsNothing);
         expect(engine.currentSnapshot.desiredPlaying, initialPlayback);
+        await tapSurface();
+        await tester.tap(hide);
+        await _pumpFrames(tester);
+        expect(overlay, findsNothing);
+        expect(show.hitTestable(), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await _pumpFrames(tester);
+        expect(window.fullScreen, isFalse);
+        expect(show.hitTestable(), findsOneWidget);
+        expect(overlay, findsNothing);
       } else {
         await tester.tap(hide, kind: kind);
         await _pumpFrames(tester);
@@ -14030,19 +14168,16 @@ Future<void> _pumpSurfaceTap(WidgetTester tester) async {
 }
 
 Future<void> _showControls(WidgetTester tester) async {
-  if (find.byKey(const ValueKey('player-controls')).evaluate().isNotEmpty) {
-    return;
-  }
+  // Featured layouts keep the hidden toolbar mounted to measure the overlay.
+  final controls = find.byKey(const ValueKey('player-controls')).hitTestable();
+  if (controls.evaluate().isNotEmpty) return;
   final surface = find.byKey(const ValueKey('player-surface-tap-target'));
   await tester.tapAt(
     _surfacePoint(tester),
     view: View.of(tester.element(surface)),
   );
   await _pumpSurfaceTap(tester);
-  expect(
-    find.byKey(const ValueKey('player-controls')).hitTestable(),
-    findsOneWidget,
-  );
+  expect(controls, findsOneWidget);
 }
 
 Future<FocusNode> _focusRecommendation(
@@ -14308,12 +14443,14 @@ void _resumeApp(WidgetTester tester) {
 
 PlaybackSession _session(
   PlayerEngine engine, {
+  ValueNotifier<PlaybackNetwork>? playbackNetwork,
   PlaybackRepository? repository,
   SponsorRepository? sponsorRepository,
   ContentPlaybackRepository? contentRepository,
   Duration Function()? danmakuNow,
   ListeningSleepTimer? sleepTimer,
 }) => PlaybackSession(
+  playbackNetwork: playbackNetwork,
   sleepTimer: sleepTimer,
   engine: engine,
   repository: repository ?? _FakePlaybackRepository(),

@@ -12,7 +12,8 @@ import '../domain/settings_repository.dart';
 
 class SqliteSettingsRepository implements SettingsRepository {
   static const _snapshotKey = 'preferences.v1';
-  static const _snapshotVersion = 85;
+  static const _snapshotVersion = 90;
+  static const _firstMobileQualityVersion = 87;
   static const _firstDouyinSnapshotVersion = 62;
 
   SqliteSettingsRepository(
@@ -96,9 +97,22 @@ class SqliteSettingsRepository implements SettingsRepository {
       return value is List ? value.whereType<String>().toList() : fallback;
     }
 
+    // Seed both mobile preferences before any migration advances the version.
+    final version = integer('schemaVersion', 0);
+    if (version < _firstMobileQualityVersion) {
+      if (decoded['preferredQuality'] case final int quality) {
+        decoded['preferredMobileQuality'] ??= quality;
+      }
+      if (decoded['preferredLiveQuality'] case final int live) {
+        decoded['preferredMobileLiveQuality'] ??=
+            live == AppSettings.networkLiveQuality
+            ? AppSettings.originalLiveQuality
+            : live;
+      }
+    }
     // Version 62 was the first snapshot version exclusive to builds with
     // Douyin Sans. Keep HarmonyOS Sans choices saved by those builds.
-    if (integer('schemaVersion', 0) < _firstDouyinSnapshotVersion &&
+    if (version < _firstDouyinSnapshotVersion &&
         decoded['font'] == AppFontPreference.harmonyOsSans.name) {
       decoded['font'] = AppFontPreference.douyinSans.name;
       decoded['schemaVersion'] = _snapshotVersion;
@@ -159,6 +173,7 @@ class SqliteSettingsRepository implements SettingsRepository {
               .firstOrNull ??
           NavigationBarMode.automatic,
       showFeaturedNavigation: boolean('showFeaturedNavigation', true),
+      showSidebarInPlaybackTabs: boolean('showSidebarInPlaybackTabs', false),
       fullTextTooltips: boolean('fullTextTooltips', defaultFullTextTooltips),
       sidebarCollapsed: boolean('sidebarCollapsed', false),
       predictiveBackEnabled: boolean('predictiveBackEnabled', true),
@@ -244,6 +259,7 @@ class SqliteSettingsRepository implements SettingsRepository {
           : null,
       autoPlay: boolean('autoPlay', true),
       featuredAutoPlay: boolean('featuredAutoPlay', true),
+      featuredAutoAdvance: boolean('featuredAutoAdvance', false),
       backgroundPlayback: boolean('backgroundPlayback', true),
       mobileMiniPlayerMode:
           MobileMiniPlayerMode.values
@@ -305,6 +321,11 @@ class SqliteSettingsRepository implements SettingsRepository {
         final int quality => quality,
         _ => AppSettings.networkLiveQuality,
       },
+      preferredMobileQuality: integer('preferredMobileQuality', 80),
+      preferredMobileLiveQuality: integer(
+        'preferredMobileLiveQuality',
+        AppSettings.originalLiveQuality,
+      ),
       preferredVideoCodec:
           VideoCodecPreference.values
               .where((item) => item.name == decoded['preferredVideoCodec'])
@@ -318,6 +339,7 @@ class SqliteSettingsRepository implements SettingsRepository {
               .where((item) => item.name == decoded['preferredAudioQuality'])
               .firstOrNull ??
           AudioQualityPreference.aac192,
+      directedTrafficEnabled: boolean('directedTrafficEnabled', false),
       mediaCdn:
           MediaCdnPreference.values
               .where((item) => item.name == decoded['mediaCdn'])
@@ -460,6 +482,7 @@ class SqliteSettingsRepository implements SettingsRepository {
         'recommendations': value.recommendations.toJson(),
         'navigationBarMode': value.navigationBarMode.name,
         'showFeaturedNavigation': value.showFeaturedNavigation,
+        'showSidebarInPlaybackTabs': value.showSidebarInPlaybackTabs,
         'fullTextTooltips': value.fullTextTooltips,
         'sidebarStyle': value.sidebarStyle.name,
         'wideTabAlignment': value.wideTabAlignment.name,
@@ -526,6 +549,7 @@ class SqliteSettingsRepository implements SettingsRepository {
           'danmakuFontScale': value.danmakuFontScale,
         'autoPlay': value.autoPlay,
         'featuredAutoPlay': value.featuredAutoPlay,
+        'featuredAutoAdvance': value.featuredAutoAdvance,
         'backgroundPlayback': value.backgroundPlayback,
         'mobileMiniPlayerMode': value.mobileMiniPlayerMode.name,
         'autoMiniPlayerOnBack': value.autoMiniPlayerOnBack,
@@ -547,10 +571,13 @@ class SqliteSettingsRepository implements SettingsRepository {
             value.featuredOverlayBackgroundOpacity,
         'preferredQuality': value.preferredQuality,
         'preferredLiveQuality': value.preferredLiveQuality,
+        'preferredMobileQuality': value.preferredMobileQuality,
+        'preferredMobileLiveQuality': value.preferredMobileLiveQuality,
         'liveStreamPreference': value.liveStreamPreference.toJson(),
         'preferredAudioQuality': value.preferredAudioQuality.name,
         'preferredVideoCodec': value.preferredVideoCodec.name,
         'mediaCdn': value.mediaCdn.name,
+        'directedTrafficEnabled': value.directedTrafficEnabled,
         'videoDecoding': value.videoDecoding.name,
         'windowsHdrSwitch': value.windowsHdrSwitch.name,
         'androidAudioDriver': value.androidAudioOutput.driver.name,

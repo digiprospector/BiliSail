@@ -18,6 +18,85 @@ import '../../support/material_tooltip_finder.dart';
 import '../../support/settings_choice.dart';
 
 void main() {
+  for (final player in [false, true]) {
+    testWidgets(
+      'mobile quality choices save independently and roll back (player: $player)',
+      (tester) async {
+        final repository = _SettingsRepository();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              settingsRepositoryProvider.overrideWithValue(repository),
+              networkQualitySupportedProvider.overrideWithValue(true),
+            ],
+            child: MaterialApp(
+              builder: AppNoticeHost.builder,
+              home: Scaffold(
+                body: player
+                    ? Builder(
+                        builder: (context) => TextButton(
+                          onPressed: () => showPlayerSettings(context),
+                          child: const Text('播放配置'),
+                        ),
+                      )
+                    : const SettingsScreen(category: SettingsCategory.quality),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (player) {
+          await tester.tap(find.text('播放配置'));
+          await tester.pumpAndSettle();
+          await tester.scrollUntilVisible(
+            find.text('视频默认清晰度'),
+            120,
+            scrollable: find
+                .descendant(
+                  of: find.byType(ListView).first,
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+        }
+        expect(find.text('Wi-Fi'), findsNWidgets(2));
+        final mobile = find.text('移动数据');
+        expect(mobile, findsNWidgets(2));
+        Future<void> choose(Finder tile, String label) async {
+          await Scrollable.ensureVisible(tester.element(tile), alignment: .5);
+          await tester.pumpAndSettle();
+          await tester.tap(tile);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(label).last);
+          await tester.pumpAndSettle();
+        }
+
+        await choose(mobile.first, '720P');
+        await choose(mobile.last, '自动');
+        expect(repository.settings.preferredMobileQuality, 64);
+        expect(repository.settings.preferredMobileLiveQuality, 0);
+        expect(repository.settings.preferredQuality, 80);
+        expect(repository.settings.wifiLiveQuality, 10000);
+
+        final toggle = find.widgetWithText(SwitchListTile, 'B站定向流量支持');
+        await Scrollable.ensureVisible(tester.element(toggle), alignment: .5);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(repository.settings.directedTrafficEnabled, isTrue);
+        repository.failSave = true;
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+        expect(repository.settings.directedTrafficEnabled, isTrue);
+        await choose(mobile.last, '超清');
+        expect(repository.settings.preferredMobileLiveQuality, 0);
+        expect(find.text('设置保存失败，请重试'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
   testWidgets('quick favorites save and roll back a failed change', (
     tester,
   ) async {
@@ -692,7 +771,7 @@ void main() {
               .first,
         );
         await tester.pumpAndSettle();
-        expect(find.text('精选页始终单集循环。'), findsOneWidget);
+        expect(find.text('精选和上下滑单独设置。'), findsOneWidget);
         await tester.tap(dropdown);
         await tester.pumpAndSettle();
         await tester.tap(find.text('列表循环').last);
@@ -705,6 +784,15 @@ void main() {
           tester.widget<DropdownButton<PlaybackMode>>(dropdown).value,
           repository.settings.playbackMode,
         );
+        if (failSave) expect(find.text('设置保存失败，请重试'), findsOneWidget);
+        final advance = find.widgetWithText(SwitchListTile, '精选／上下滑自动连播');
+        await tester.ensureVisible(advance);
+        await tester.pumpAndSettle();
+        await tester.tap(advance);
+        await tester.pumpAndSettle();
+        expect(repository.settings.featuredAutoAdvance, !failSave);
+        expect(tester.widget<SwitchListTile>(advance).value, !failSave);
+        expect(repository.settings.featuredAutoPlay, isTrue);
         if (failSave) expect(find.text('设置保存失败，请重试'), findsOneWidget);
       },
     );
@@ -1660,7 +1748,7 @@ void main() {
     );
     await tester.ensureVisible(toggle);
     await tester.pumpAndSettle();
-    expect(find.textContaining('精选页始终单集循环'), findsOneWidget);
+    expect(find.textContaining('精选和上下滑单独设置'), findsOneWidget);
     for (final mode in PlaybackMode.values) {
       await chooseSetting(tester, '播放模式', mode.label);
 
@@ -2298,6 +2386,14 @@ void main() {
     expect(repository.settings.featuredAutoPlay, isFalse);
     expect(repository.settings.autoPlay, isTrue);
     expect(tester.widget<SwitchListTile>(featured).value, isFalse);
+    final advance = find.widgetWithText(SwitchListTile, '精选／上下滑自动连播');
+    await tester.ensureVisible(advance);
+    await tester.pumpAndSettle();
+    await tester.tap(advance);
+    await tester.pumpAndSettle();
+    expect(repository.settings.featuredAutoAdvance, isTrue);
+    expect(repository.settings.featuredAutoPlay, isFalse);
+    expect(repository.settings.playbackMode, PlaybackMode.pause);
   });
 
   testWidgets('featured overlay background slider saves 0–100 percent', (
