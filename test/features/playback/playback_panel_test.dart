@@ -8004,6 +8004,92 @@ void main() {
     );
   }
 
+  testWidgets(
+    'iOS fullscreen yields the header to a visible system bar without a top inset',
+    (tester) async {
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = const Size(2436, 1125);
+      const sides = FakeViewPadding(left: 132, right: 132, bottom: 63);
+      tester.view.padding = tester.view.viewPadding = sides;
+      addTearDown(tester.view.reset);
+      const channel = MethodChannel('bilisail/mobile_window');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final window = _MobileWindowService();
+      await window.initialize();
+      addTearDown(window.dispose);
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playerClockProvider.overrideWithValue(
+              () => DateTime(2026, 1, 1, 22, 46),
+            ),
+            playerBatteryReaderProvider.overrideWithValue(
+              () async => (percent: 98, charging: false),
+            ),
+          ],
+          child: _app(session, window, const AppSettings.defaults()),
+        ),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      await tester.tap(findMaterialTooltip('全屏（F）'));
+      await _pumpFrames(tester);
+      final surface = tester.state(find.byType(VideoSurface));
+      final opens = engine.opens;
+      final back = find.byKey(const ValueKey('player-back'));
+      final origin = tester.getTopLeft(back);
+      expect(find.text('22:46'), findsOneWidget);
+      expect(find.text('98%'), findsOneWidget);
+
+      Future<void> reportHeight(double pixels) async {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(
+            MethodCall('statusBarHeightChanged', pixels),
+          ),
+          null,
+        );
+        await _pumpFrames(tester);
+      }
+
+      await reportHeight(132);
+      expect(find.text('22:46'), findsNothing);
+      expect(find.text('98%'), findsNothing);
+      expect(tester.getTopLeft(back), origin + const Offset(0, 44));
+      expect(
+        tester.getTopLeft(find.byIcon(Icons.tune)).dy,
+        greaterThanOrEqualTo(44),
+      );
+      expect(find.byKey(const ValueKey('player-mobile-title')), findsOneWidget);
+      // UIKit can deliver safe-area metrics separately from the status bar.
+      tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+        top: 150,
+        left: 132,
+        right: 132,
+        bottom: 63,
+      );
+      await _pumpFrames(tester);
+      expect(tester.getTopLeft(back), origin + const Offset(0, 50));
+      await reportHeight(0);
+      expect(find.text('22:46'), findsOneWidget);
+      expect(find.text('98%'), findsOneWidget);
+      expect(tester.getTopLeft(back), origin + const Offset(0, 50));
+      tester.view.padding = tester.view.viewPadding = sides;
+      await _pumpFrames(tester);
+      expect(tester.getTopLeft(back), origin);
+      expect(tester.state(find.byType(VideoSurface)), same(surface));
+      expect(engine.opens, opens);
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets('iOS landscape fullscreen keeps top danmaku above the inset', (
     tester,
   ) async {

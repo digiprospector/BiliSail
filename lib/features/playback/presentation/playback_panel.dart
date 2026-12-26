@@ -1377,6 +1377,8 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                     child: _castOrLocal(
                       fullScreen: true,
                       child: _PlayerView(
+                        visibleStatusBarPixels:
+                            widget.window.visibleStatusBarPixels,
                         onCast: _openCasting,
                         session: _session,
                         settings: _settings,
@@ -2012,6 +2014,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
 
 class _PlayerView extends ConsumerStatefulWidget {
   const _PlayerView({
+    this.visibleStatusBarPixels,
     required this.session,
     required this.onCast,
     required this.settings,
@@ -2032,6 +2035,7 @@ class _PlayerView extends ConsumerStatefulWidget {
     this.danmakuOverlayBuilder,
   });
   final PlaybackSession session;
+  final ValueListenable<double>? visibleStatusBarPixels;
   final Future<void> Function(BuildContext) onCast;
   final ValueListenable<AppSettings> settings;
   final bool mobile;
@@ -2178,6 +2182,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     required bool social,
     required bool controls,
     required EdgeInsets padding,
+    required bool systemStatusVisible,
     required Widget? rateFeedback,
   }) {
     final geometry = MobilePlayerLayout(
@@ -2206,6 +2211,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
       child: MobilePlayerControls(
         layout: geometry,
         insets: padding,
+        systemStatusVisible: systemStatusVisible,
         rateFeedback: rateFeedback,
         title: _mobileTitle(),
         editing: editing,
@@ -2974,6 +2980,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                 session,
                 widget.controlsVisible,
                 widget.locked,
+                ?widget.visibleStatusBarPixels,
                 if (widget.mobile) ?_exporter?.canExportFrame,
                 widget.shortcuts,
                 widget.pageCommands,
@@ -3078,9 +3085,18 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                   0) ==
                               0);
                   final mobileFullScreen = mobile && widget.fullScreen;
-                  final insets = mobileFullScreen
+                  final padding = mobileFullScreen
                       ? MediaQuery.paddingOf(context)
                       : EdgeInsets.zero;
+                  // UIKit may still show the bar with a zero safe-area inset.
+                  // Scale physical pixels just like the other view insets.
+                  final barHeight = mobileFullScreen
+                      ? (widget.visibleStatusBarPixels?.value ?? 0) /
+                            MediaQuery.devicePixelRatioOf(context)
+                      : 0.0;
+                  final insets = barHeight > padding.top
+                      ? padding.copyWith(top: barHeight)
+                      : padding;
                   // Keep the picture edge-to-edge. Inline players above
                   // details receive zero bottom padding from the page.
                   final bottomInset = widget.fullScreen
@@ -3130,6 +3146,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                           (featured?.showVideoOverlays ?? true),
                                       controls: controls,
                                       padding: insets,
+                                      systemStatusVisible: barHeight > 0,
                                       rateFeedback: rateInHeader
                                           ? rateFeedback
                                           : null,
