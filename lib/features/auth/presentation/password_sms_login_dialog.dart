@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/platform/passport_captcha.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../domain/app_failure.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/television_text_field.dart';
 import '../application/auth_controller.dart';
 import '../domain/auth_repository.dart';
@@ -308,7 +310,11 @@ class _PasswordSmsLoginDialogState extends ConsumerState<PasswordSmsLoginDialog>
                 children: [
                   const SizedBox(width: 20),
                   Expanded(
-                    child: Text(_maskedPhone == null ? '登录哔哩哔哩' : '验证绑定手机号'),
+                    child: ContentTransition(
+                      identity: _maskedPhone != null,
+                      motion: ContentMotion.label,
+                      child: Text(_maskedPhone == null ? '登录哔哩哔哩' : '验证绑定手机号'),
+                    ),
                   ),
                   IconButton(
                     focusNode: _close,

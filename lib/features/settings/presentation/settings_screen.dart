@@ -15,6 +15,7 @@ import '../../../shared/ui/mobile_mini_player_settings.dart';
 import '../../../shared/ui/network_quality_settings.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/danmaku_settings_controls.dart';
 import '../../../shared/ui/page_tab_style.dart';
 import '../../../shared/ui/page_toolbar.dart';
@@ -27,6 +28,7 @@ import '../../../shared/ui/sponsor_block_server_setting.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/system_font_picker.dart';
 import '../../../shared/ui/television_step_slider.dart';
+import '../../../shared/ui/video_continuation_setting.dart';
 import '../application/app_update_controller.dart';
 import '../application/settings_controller.dart';
 import '../domain/app_settings.dart';
@@ -37,6 +39,7 @@ import 'app_update_host.dart';
 import 'cdn_settings_tile.dart';
 import 'log_export_button.dart';
 import 'playback_cache_settings_tile.dart';
+import 'quick_setup_screen.dart';
 import 'recommendation_settings_section.dart';
 import 'responsive_layout_settings_controls.dart';
 import 'settings_directory.dart';
@@ -174,6 +177,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     required bool loaded,
     required bool wide,
     required bool compact,
+    required bool showSetupLabel,
     required bool detail,
     required bool tv,
   }) {
@@ -182,6 +186,19 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final theme = Theme.of(context);
     final back = detail ? _directory : widget.onExit;
     final canReset = !_resetting && loaded;
+    final setupAction = showSetupLabel
+        ? TextButton.icon(
+            key: const ValueKey('quick-setup'),
+            onPressed: canReset ? () => showQuickSetup(context) : null,
+            icon: const Icon(Icons.tune),
+            label: const Text('快速设置'),
+          )
+        : IconButton(
+            key: const ValueKey('quick-setup'),
+            tooltip: '快速设置',
+            onPressed: canReset ? () => showQuickSetup(context) : null,
+            icon: const Icon(Icons.tune),
+          );
     final logAction = LogExportButton(
       key: const ValueKey('settings-log-action'),
       compact: compact,
@@ -207,20 +224,28 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             children: [
               if (back != null && !integrated) BackButton(onPressed: back),
               Expanded(
-                child: Text(
-                  showCategory
-                      ? _category.directoryLabel
-                      : integrated
-                      ? '全部分类'
-                      : '设置',
-                  key: const ValueKey('settings-page-title'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+                child: ContentTransition.arrival(
+                  part: ArrivalPart.header,
+                  child: ContentTransition(
+                    identity: showCategory ? _category.directoryEntry : null,
+                    motion: ContentMotion.label,
+                    child: Text(
+                      showCategory
+                          ? _category.directoryLabel
+                          : integrated
+                          ? '全部分类'
+                          : '设置',
+                      key: const ValueKey('settings-page-title'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
               ),
+              if (!detail && !tv) setupAction,
               if (!tv) logAction,
               if (!compact || tv)
                 if (compact)
@@ -238,6 +263,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     label: const Text('恢复默认设置'),
                   ),
               // On TV, Up from the first category must reach reset first.
+              if (tv) setupAction,
               if (tv) logAction,
             ],
           ),
@@ -309,10 +335,14 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (wide && !integrated)
           Padding(
             padding: const EdgeInsets.only(top: 18, bottom: 12),
-            child: Text(
-              _category.directoryLabel,
-              style: Theme.of(context).textTheme.titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w600),
+            child: ContentTransition(
+              identity: _category.directoryEntry,
+              motion: ContentMotion.label,
+              child: Text(
+                _category.directoryLabel,
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
         if (_category.directoryEntry == SettingsCategory.danmaku)
@@ -320,7 +350,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         Expanded(key: const ValueKey('settings-pages'), child: _content()),
       ],
     );
-    return Center(
+    final layout = Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1112),
         child: Padding(
@@ -349,7 +379,11 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   maintainState: true,
                   child: WorkspaceActivity(
                     active: active && !index,
-                    child: pages,
+                    child: ContentTransition(
+                      identity: wide ? _category.directoryEntry : null,
+                      motion: ContentMotion.replace,
+                      child: pages,
+                    ),
                   ),
                 ),
               ),
@@ -357,6 +391,11 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ),
       ),
+    );
+    return ContentTransition(
+      identity: index,
+      motion: index ? ContentMotion.back : ContentMotion.forward,
+      child: layout,
     );
   }
 
@@ -394,6 +433,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 loaded: loaded,
                 wide: wide,
                 compact: bounds.maxWidth < 600 * scale,
+                showSetupLabel: bounds.maxWidth >= 320 * scale,
                 detail: detail,
                 tv: tv,
               ),
@@ -643,7 +683,10 @@ final class _SettingsCategoryPageState
       primary: false,
       padding: tv
           ? const EdgeInsets.all(16)
-          : const EdgeInsets.only(top: 10, bottom: 24),
+          : EdgeInsets.only(
+              top: 10,
+              bottom: 24 + MediaQuery.paddingOf(context).bottom,
+            ),
       children: [
         ref
             .watch(settingsControllerProvider)
@@ -948,6 +991,12 @@ final class _SettingsCategoryPageState
           style: TextStyle(fontSize: 12),
         ),
         _toggle(
+          '全局过渡动画',
+          s.transitionAnimations,
+          controller.setTransitionAnimations,
+          '为页头、标签、筛选、评论、私信、信息面板和操作提示等添加过渡。关闭后保留原有翻页、滚动和播放控件动效。',
+        ),
+        _toggle(
           '显示全文提示',
           s.fullTextTooltips,
           controller.setFullTextTooltips,
@@ -1192,17 +1241,15 @@ final class _SettingsCategoryPageState
         subtitle: '列表循环遵循当前播放顺序，随机播放时每轮重新打乱视频，分 P 顺序不变。精选和上下滑单独设置。',
         onChanged: (mode) => _save(() => controller.setPlaybackMode(mode)),
       ),
+      VideoContinuationSetting(
+        value: s.videoContinuation,
+        onChanged: (v) => _save(() => controller.setVideoContinuation(v)),
+      ),
       _toggle(
         '精选／上下滑自动连播',
         s.featuredAutoAdvance,
         controller.setFeaturedAutoAdvance,
         '播完自动播放下一条，关闭时循环当前视频',
-      ),
-      _toggle(
-        '连续播放相关视频',
-        s.continuousRelatedPlayback,
-        controller.setContinuousRelatedPlayback,
-        '连续播放模式下，分 P／合集播完后继续播放相关视频；播放队列和影视仍在末尾停止',
       ),
 
       KeyedSubtree(

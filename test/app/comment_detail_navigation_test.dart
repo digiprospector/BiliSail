@@ -479,6 +479,7 @@ _mount(
                   context, {
                   required child,
                   required playback,
+                  required playbackTitle,
                   required keepPlaybackMounted,
                   required activationToken,
                   required onClose,
@@ -486,6 +487,7 @@ _mount(
                   required onHome,
                   required onError,
                 }) => DesktopPlaybackWindow(
+                  title: playbackTitle,
                   keepPlaybackMounted: keepPlaybackMounted,
                   windowFactory: windows.call,
                   activationToken: activationToken,
@@ -494,6 +496,7 @@ _mount(
                   playback: playback == null
                       ? null
                       : WorkspacePlaybackWindow(
+                          title: playbackTitle,
                           theme: ThemeData(),
                           shortcuts: shortcuts,
                           onClose: onClose,

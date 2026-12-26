@@ -16,6 +16,8 @@ import '../../../domain/audio_quality.dart';
 import '../../../domain/live_stream_preference.dart';
 import '../../../domain/media_cdn.dart';
 import '../../../domain/playback_mode.dart';
+import '../../../domain/video_continuation.dart';
+export '../../../domain/video_continuation.dart';
 import '../../../domain/playback_network.dart';
 import '../../../domain/playback_progress_reporting.dart';
 import 'shortcut_settings.dart';
@@ -173,6 +175,7 @@ final class AppSettings {
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
@@ -215,7 +218,8 @@ final class AppSettings {
     this.autoCollapsePlaybackSidebar = false,
     this.videoCardHoverPlayback = true,
     bool? continuousPlayback,
-    this.continuousRelatedPlayback = false,
+    bool continuousRelatedPlayback = false,
+    VideoContinuation? videoContinuation,
     PlaybackMode? playbackMode,
     this.resumePlayback = true,
     this.playbackProgressReporting = PlaybackProgressReporting.automatic,
@@ -288,6 +292,13 @@ final class AppSettings {
                : PlaybackMode.pause),
        continuousPlayback =
            continuousPlayback ?? playbackMode == PlaybackMode.continuous,
+       videoContinuation =
+           videoContinuation ??
+           _legacyContinuation(
+             playbackMode,
+             continuousPlayback,
+             continuousRelatedPlayback,
+           ),
        playbackRates = PlaybackRates.normalize(playbackRates),
        _danmakuBlockedWords = List.unmodifiable(danmakuBlockedWords),
        _sponsorBlockCategories = List.unmodifiable(sponsorBlockCategories);
@@ -302,6 +313,7 @@ final class AppSettings {
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
@@ -358,7 +370,7 @@ final class AppSettings {
        defaultShowComments = false,
        autoCollapsePlaybackSidebar = false,
        continuousPlayback = false,
-       continuousRelatedPlayback = false,
+       videoContinuation = const VideoContinuation.defaults(),
        playbackMode = PlaybackMode.pause,
        resumePlayback = true,
        playbackProgressReporting = PlaybackProgressReporting.automatic,
@@ -423,6 +435,7 @@ final class AppSettings {
   final TvResourceMode tvResourceMode;
   final int tvSafeInsetPercent;
   final bool predictiveBackEnabled;
+  final bool transitionAnimations;
   final bool closeTabOnMiddleClick;
   final bool closeTabOnRightClick;
   final bool closeTabOnDoubleClick;
@@ -485,7 +498,9 @@ final class AppSettings {
   final bool autoCollapsePlaybackSidebar;
   final bool videoCardHoverPlayback;
   final bool continuousPlayback;
-  final bool continuousRelatedPlayback;
+  final VideoContinuation videoContinuation;
+  bool get continuousRelatedPlayback =>
+      videoContinuation.enabled.contains(VideoContinuationSource.related);
   final PlaybackMode playbackMode;
   final bool resumePlayback;
   final PlaybackProgressReporting playbackProgressReporting;
@@ -605,6 +620,7 @@ final class AppSettings {
     TvResourceMode? tvResourceMode,
     int? tvSafeInsetPercent,
     bool? predictiveBackEnabled,
+    bool? transitionAnimations,
     bool? closeTabOnMiddleClick,
     bool? closeTabOnRightClick,
     bool? closeTabOnDoubleClick,
@@ -647,6 +663,7 @@ final class AppSettings {
     bool? videoCardHoverPlayback,
     bool? continuousPlayback,
     bool? continuousRelatedPlayback,
+    VideoContinuation? videoContinuation,
     PlaybackMode? playbackMode,
     bool? resumePlayback,
     PlaybackProgressReporting? playbackProgressReporting,
@@ -722,6 +739,7 @@ final class AppSettings {
     tvResourceMode: tvResourceMode ?? this.tvResourceMode,
     tvSafeInsetPercent: tvSafeInsetPercent ?? this.tvSafeInsetPercent,
     predictiveBackEnabled: predictiveBackEnabled ?? this.predictiveBackEnabled,
+    transitionAnimations: transitionAnimations ?? this.transitionAnimations,
     closeTabOnMiddleClick: closeTabOnMiddleClick ?? this.closeTabOnMiddleClick,
     closeTabOnRightClick: closeTabOnRightClick ?? this.closeTabOnRightClick,
     closeTabOnDoubleClick: closeTabOnDoubleClick ?? this.closeTabOnDoubleClick,
@@ -788,8 +806,13 @@ final class AppSettings {
     continuousPlayback: playbackMode != null
         ? playbackMode == PlaybackMode.continuous
         : continuousPlayback ?? this.continuousPlayback,
-    continuousRelatedPlayback:
-        continuousRelatedPlayback ?? this.continuousRelatedPlayback,
+    videoContinuation:
+        videoContinuation ??
+        _continuationFor(
+          playbackMode,
+          continuousPlayback,
+          continuousRelatedPlayback,
+        ),
     resumePlayback: resumePlayback ?? this.resumePlayback,
     playbackProgressReporting:
         playbackProgressReporting ?? this.playbackProgressReporting,
@@ -901,6 +924,55 @@ final class AppSettings {
     'interaction',
     'preview',
   ];
+
+  static VideoContinuation _legacyContinuation(
+    PlaybackMode? mode,
+    bool? continuous,
+    bool related,
+  ) {
+    const defaults = VideoContinuation.defaults();
+    if (!related) {
+      // Older users could turn off their last remaining recommendation
+      // switch while the selected mode still said "continuous".
+      return mode == PlaybackMode.continuous && continuous == false
+          ? VideoContinuation(enabled: const {})
+          : defaults;
+    }
+    final normalAdvance = continuous ?? mode == PlaybackMode.continuous;
+    if (!normalAdvance && (mode == null || mode == PlaybackMode.continuous)) {
+      return const VideoContinuation.relatedAtEnd();
+    }
+    return defaults.withSource(VideoContinuationSource.related, true);
+  }
+
+  VideoContinuation _continuationFor(
+    PlaybackMode? mode,
+    bool? continuous,
+    bool? related,
+  ) {
+    if (videoContinuation.relatedAtEndOnly &&
+        (mode == PlaybackMode.continuous || continuous == true)) {
+      return const VideoContinuation.defaults().withSource(
+        VideoContinuationSource.related,
+        related ?? true,
+      );
+    }
+    if (related == null || related == continuousRelatedPlayback) {
+      return videoContinuation;
+    }
+    if (related &&
+        mode == null &&
+        continuous != true &&
+        playbackMode == PlaybackMode.pause &&
+        videoContinuation == const VideoContinuation.defaults()) {
+      return const VideoContinuation.relatedAtEnd();
+    }
+    return videoContinuation.withSource(
+      VideoContinuationSource.related,
+      related,
+    );
+  }
+
   AppSettings normalized() {
     String family(String value) {
       final trimmed = value.trim();

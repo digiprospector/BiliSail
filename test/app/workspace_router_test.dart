@@ -183,7 +183,9 @@ void main() {
           playerControlsMode: PlayerControlsMode.click,
         );
         final window = WindowService();
+        final titles = <String>[];
         final router = createBiliRouter(
+          onWindowTitleChanged: titles.add,
           playerBuilder: (_, detail, part) => PlaybackPanel(
             detail: detail,
             part: part,
@@ -209,6 +211,9 @@ void main() {
                 settingsRepositoryProvider.overrideWithValue(settings),
                 playbackManagerProvider.overrideWithValue(manager),
                 videoRepositoryProvider.overrideWithValue(_VideoRepository()),
+                videoDetailProvider.overrideWith(
+                  (ref, id) async => _videoWithTitle(id, '精选 ${id.value}'),
+                ),
                 feedRepositoryProvider.overrideWithValue(feed),
                 homeRepositoryProvider.overrideWithValue(_HomeRepository()),
               ],
@@ -227,9 +232,11 @@ void main() {
           expect(feed.refreshes, [false]);
           final session = manager.selectedSession!;
           expect(session.detail?.summary.id, first);
+          expect(titles.last, '精选 ${first.value} - BiliSail');
           await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
           await settle();
           expect(session.detail?.summary.id, second);
+          expect(titles.last, '精选 ${second.value} - BiliSail');
           const position = Duration(seconds: 7);
           (session.engine as _WindowPlaybackEngine).advance(position);
           final generation = session.sourceGeneration;
@@ -240,8 +247,10 @@ void main() {
             await settle();
             expect(session.snapshots.value.phase, phase);
             await select('home');
+            expect(titles.last, anyOf('首页 - BiliSail', '推荐 - BiliSail'));
             expect(session.snapshots.value.phase, PlaybackPhase.paused);
             await select('featured');
+            expect(titles.last, '精选 ${second.value} - BiliSail');
             expect(feed.refreshes, [false]);
             expect(manager.selectedSession, same(session));
             expect(tester.element(find.byType(PlaybackPanel)), same(player));
@@ -357,6 +366,7 @@ void main() {
                 context, {
                 required child,
                 required playback,
+                required playbackTitle,
                 required keepPlaybackMounted,
                 required activationToken,
                 required onClose,
@@ -364,6 +374,7 @@ void main() {
                 required onHome,
                 required onError,
               }) => DesktopPlaybackWindow(
+                title: playbackTitle,
                 keepPlaybackMounted: keepPlaybackMounted,
                 windowFactory: windows.call,
                 onError: (error) => fail('$error'),
@@ -373,6 +384,7 @@ void main() {
                 playback: playback == null
                     ? null
                     : WorkspacePlaybackWindow(
+                        title: playbackTitle,
                         theme: Theme.of(context),
                         shortcuts: settings.settings.shortcuts,
                         onClose: onClose,
@@ -894,6 +906,7 @@ void main() {
           const second = VideoId('BV1cd411c7mD');
           const shortTitle = '短标题';
           final longTitle = List.filled(12, '这是一个很长的视频标题').join();
+          final titles = <String>[];
           final pending = Completer<VideoDetail>();
           final loads = <VideoId>[];
           final settings = _SettingsRepository(
@@ -901,6 +914,7 @@ void main() {
           );
           final router = createBiliRouter(
             initialLocation: '/video/${first.value}',
+            onWindowTitleChanged: titles.add,
             playerBuilder: (_, _, _) => const SizedBox(),
           );
           addTearDown(router.dispose);
@@ -933,13 +947,16 @@ void main() {
             matching: find.text(title),
           );
           expect(tabTitle('tab-1', first.value), findsOneWidget);
+          expect(titles.last, 'BiliSail');
           pending.complete(_videoWithTitle(first, shortTitle));
           await tester.pumpAndSettle();
           expect(tabTitle('tab-1', shortTitle), findsOneWidget);
           expect(tabTitle('tab-1', first.value), findsNothing);
+          expect(titles.last, '短标题 · 第一集 - BiliSail');
           router.go('/video/${second.value}');
           await tester.pumpAndSettle();
           final label = tabTitle('tab-2', longTitle);
+          expect(titles.last, '$longTitle · 第一集 - BiliSail');
           final text = tester.widget<Text>(label);
           final paragraph = tester.renderObject<RenderParagraph>(label);
           expect(text.maxLines, 1);
@@ -950,6 +967,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(tabTitle('tab-1', shortTitle), findsOneWidget);
           expect(findMaterialTooltip('关闭$shortTitle'), findsOneWidget);
+          expect(titles.last, '短标题 · 第二集 - BiliSail');
           expect(loads, [first, second]);
           expect(tester.takeException(), isNull);
         },
@@ -1863,6 +1881,7 @@ void main() {
                   context, {
                   required child,
                   required playback,
+                  required playbackTitle,
                   required keepPlaybackMounted,
                   required activationToken,
                   required onClose,
@@ -1870,6 +1889,7 @@ void main() {
                   required onHome,
                   required onError,
                 }) => DesktopPlaybackWindow(
+                  title: playbackTitle,
                   keepPlaybackMounted: keepPlaybackMounted,
                   windowFactory: windows.call,
                   onError: (error) => fail('$error'),
@@ -1878,6 +1898,7 @@ void main() {
                   playback: playback == null
                       ? null
                       : WorkspacePlaybackWindow(
+                          title: playbackTitle,
                           theme: Theme.of(context),
                           shortcuts: settings.settings.shortcuts,
                           onClose: onClose,
@@ -2920,8 +2941,10 @@ void main() {
       (tester) async {
         final auth = _AuthRepository();
         final isLive = channel == HomeChannel.live;
+        final titles = <String>[];
         final router = createBiliRouter(
           initialLocation: '/?channel=${channel.name}',
+          onWindowTitleChanged: titles.add,
           playerBuilder: (_, _, _) => const Text('视频播放器'),
           pgcPlayerBuilder: (_, _, episode) =>
               Text('影视播放器 ${episode.episodeId}'),
@@ -2964,6 +2987,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('频道播放样本').last);
         await tester.pumpAndSettle();
+        expect(titles.last, isLive ? '房间样本 - BiliSail' : '作品样本 · 1 - BiliSail');
         expect(
           find.descendant(
             of: find.byKey(const ValueKey('workspace-tab-tab-1')),

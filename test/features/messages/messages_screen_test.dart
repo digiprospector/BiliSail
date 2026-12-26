@@ -415,8 +415,25 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await mount(tester);
+      final other = find.text('另一会话');
+      final otherRect = tester.getRect(other);
       await tester.tap(find.text('测试会话'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final settings = find.byTooltip('聊天设置');
+      final entering = tester.getTopLeft(settings);
+      if (width >= 720) {
+        expect(tester.getRect(other), otherRect);
+      } else {
+        expect(other, findsNothing);
+      }
       await tester.pumpAndSettle();
+      final rest = tester.getTopLeft(settings);
+      if (width >= 720) {
+        expect(entering.dy, greaterThan(rest.dy));
+      } else {
+        expect(entering.dx, greaterThan(rest.dx));
+      }
       await tester.enterText(find.byType(TextField), '返回后保留的草稿');
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();

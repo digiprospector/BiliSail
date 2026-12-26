@@ -600,6 +600,7 @@ class PlaybackSession extends ChangeNotifier {
   final bool _ownsSleepTimer;
   bool get canAutoAdvance => !sleepTimer.elapsed;
   PlaybackMode get playbackMode => _settings.playbackMode;
+  VideoContinuation get videoContinuation => _settings.videoContinuation;
   int _playbackModeRevision = 0;
   int get playbackModeRevision => _playbackModeRevision;
   Object? _automaticRepeat;
@@ -627,9 +628,13 @@ class PlaybackSession extends ChangeNotifier {
     unawaited(pause());
   }
 
-  bool get continuousRelatedPlaybackEnabled =>
+  bool get canContinueVideo =>
       _settings.playbackMode == PlaybackMode.continuous &&
-      _settings.continuousRelatedPlayback &&
+      !_disposed &&
+      !_closing &&
+      _playbackAllowed &&
+      !isCastingRemotely &&
+      sourceMatchesAccount &&
       canAutoAdvance;
 
   /// Automatic repeats cannot acknowledge an expired timer as a manual play can.
@@ -2569,7 +2574,11 @@ class PlaybackSession extends ChangeNotifier {
 
   /// Applies this page's settings without changing another page's engine.
   void configureSettings(AppSettings settings) {
-    if (settings.playbackMode != _settings.playbackMode) {
+    if (settings.playbackMode != _settings.playbackMode ||
+        (contentTarget == null &&
+            _featuredOwner == null &&
+            settings.playbackMode == PlaybackMode.continuous &&
+            settings.videoContinuation != _settings.videoContinuation)) {
       _playbackModeRevision++;
       if (_automaticRepeat != null) {
         _automaticRepeat = null;

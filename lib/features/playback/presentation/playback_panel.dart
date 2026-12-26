@@ -164,6 +164,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   bool _systemPip = false;
   OverlayEntry? _miniOverlay;
   Object? _miniRequest;
+  WindowService? _miniWindow;
   bool _fullScreenPresented = false;
   bool _active = false;
   bool _wasOnWifi = false;
@@ -367,7 +368,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                   ? settings.featuredAutoAdvance
                         ? PlaybackMode.continuous
                         : PlaybackMode.singleLoop
-                  : settings.playbackMode,
+                  : null,
               danmakuMaxOnScreen: limit,
             )
           : settings,
@@ -454,11 +455,14 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       }
       final action = switch (mode) {
         PlaybackMode.pause => null,
-        PlaybackMode.continuous when commands?.hasNext == true =>
-          widget.settings.continuousPlayback ? commands?.onCompleted : null,
+        // Manual navigation excludes recommendations and may include sources
+        // disabled for automatic playback. Let the video page decide at EOF.
+        PlaybackMode.continuous
+            when widget.detail != null && widget.target == null =>
+          commands?.onCompleted,
         PlaybackMode.continuous =>
-          widget.settings.continuousRelatedPlayback
-              ? commands?.onRelatedCompleted
+          widget.settings.continuousPlayback && commands?.hasNext == true
+              ? commands?.onCompleted
               : null,
         PlaybackMode.listLoop => commands?.onLoopCompleted,
         PlaybackMode.singleLoop => null,
@@ -1160,8 +1164,9 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         _session.playbackModeRevision == modeRevision &&
         (_isFeatured || widget.settings.playbackMode == mode) &&
         settings.continuousPlayback == widget.settings.continuousPlayback &&
-        settings.continuousRelatedPlayback ==
-            widget.settings.continuousRelatedPlayback;
+        (mode != PlaybackMode.continuous ||
+            current.episodeId != null ||
+            settings.videoContinuation == widget.settings.videoContinuation);
     bool valid() =>
         mayCommit() && controller.generation == generation && !controller.busy;
     if (!valid() || mode == PlaybackMode.pause) return;
@@ -1173,7 +1178,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
             current,
             mode: mode,
             continuousPlayback: settings.continuousPlayback,
-            continuousRelatedPlayback: settings.continuousRelatedPlayback,
+            videoContinuation: settings.videoContinuation,
             isCurrent: valid,
           );
     if (target == null || !valid()) return;
@@ -1357,9 +1362,12 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
               listenable: Listenable.merge([
                 _session,
                 widget.window.multiWindowMode,
+                ?widget.window.visibleStatusBarPixels,
               ]),
               builder: (_, child) => MobilePlaybackStatusBar(
                 enabled: true,
+                visibleStatusBarPixels:
+                    widget.window.visibleStatusBarPixels?.value,
                 androidMultiWindow: widget.window.multiWindowMode.value,
                 fullScreenVideo:
                     !_session.audioOnly && !_session.isCastingRemotely,
@@ -1376,6 +1384,8 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                     child: _castOrLocal(
                       fullScreen: true,
                       child: _PlayerView(
+                        visibleStatusBarPixels:
+                            widget.window.visibleStatusBarPixels,
                         onCast: _openCasting,
                         session: _session,
                         settings: _settings,
@@ -1592,6 +1602,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   }
 
   Future<void> _enterMiniPlayer({bool inApp = false}) async {
+    if (widget.window.isClosing) return;
     if (!_active || _miniPlayer || _fullScreen || _session.media == null) {
       return;
     }
@@ -1604,6 +1615,10 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     final service = PictureInPictureService.instance;
     final request = Object();
     _miniRequest = request;
+    if (widget.window.hasDesktopWindow) {
+      _miniWindow = widget.window;
+      widget.window.onMiniPlayerShutdown = _shutdownMiniPlayer;
+    }
     final tvScope = context
         .getInheritedWidgetOfExactType<TelevisionPlaybackScope>();
     _shortcuts.cancel();
@@ -1762,6 +1777,28 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     return dimensions == null ? 16 / 9 : dimensions.width / dimensions.height;
   }
 
+  void _shutdownMiniPlayer() {
+    // Invalidate pending entry and keep the inline player covered. Restoring
+    // the page here would attach a new surface to the retiring engine.
+    _miniRequest = null;
+    _removeMiniOverlay();
+    _unbindMiniWindow();
+  }
+
+  void _unbindMiniWindow() {
+    final window = _miniWindow;
+    _miniWindow = null;
+    if (window != null && window.onMiniPlayerShutdown == _shutdownMiniPlayer) {
+      window.onMiniPlayerShutdown = null;
+    }
+  }
+
+  void _removeMiniOverlay() {
+    _miniOverlay?.remove();
+    _miniOverlay?.dispose();
+    _miniOverlay = null;
+  }
+
   Future<void> _exitMiniPlayer() async {
     final request = _miniRequest;
     if (request == null) return;
@@ -1769,7 +1806,6 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     _mobileLocation?.coordinator.release(request);
     if (_systemPip) PictureInPictureService.instance.stop();
     final overlay = _miniOverlay;
-    _miniOverlay = null;
     try {
       if (widget.window.hasDesktopWindow) {
         await widget.window.setMiniPlayer(false);
@@ -1777,14 +1813,16 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     } catch (error) {
       if (mounted) showAppNotice(context, '还原窗口失败：$error');
     } finally {
-      overlay?.remove();
-      overlay?.dispose();
+      if (identical(_miniOverlay, overlay)) _removeMiniOverlay();
       if (_miniRequest == null) _systemPip = false;
       await WidgetsBinding.instance.endOfFrame;
       if (mounted && _miniRequest == null) {
-        setState(() => _miniPlayer = false);
-        _syncFeaturedSurface();
-        _syncDeviceOrientation();
+        _unbindMiniWindow();
+        if (!widget.window.isClosing) {
+          setState(() => _miniPlayer = false);
+          _syncFeaturedSurface();
+          _syncDeviceOrientation();
+        }
       }
     }
   }
@@ -1794,10 +1832,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     final request = _miniRequest;
     if (request != null) _mobileLocation?.coordinator.release(request);
     if (_systemPip) PictureInPictureService.instance.stop();
-    _miniRequest = null;
-    _miniOverlay?.remove();
-    _miniOverlay?.dispose();
-    _miniOverlay = null;
+    _shutdownMiniPlayer();
     _miniPlayer = false;
     _systemPip = false;
     if (restore) _syncFeaturedSurface();
@@ -1986,6 +2021,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
 
 class _PlayerView extends ConsumerStatefulWidget {
   const _PlayerView({
+    this.visibleStatusBarPixels,
     required this.session,
     required this.onCast,
     required this.settings,
@@ -2006,6 +2042,7 @@ class _PlayerView extends ConsumerStatefulWidget {
     this.danmakuOverlayBuilder,
   });
   final PlaybackSession session;
+  final ValueListenable<double>? visibleStatusBarPixels;
   final Future<void> Function(BuildContext) onCast;
   final ValueListenable<AppSettings> settings;
   final bool mobile;
@@ -2180,6 +2217,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
       child: MobilePlayerControls(
         layout: geometry,
         insets: padding,
+        systemStatusVisible: (widget.visibleStatusBarPixels?.value ?? 0) > 0,
         rateFeedback: rateFeedback,
         title: _mobileTitle(),
         editing: editing,
@@ -2948,6 +2986,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                 session,
                 widget.controlsVisible,
                 widget.locked,
+                ?widget.visibleStatusBarPixels,
                 if (widget.mobile) ?_exporter?.canExportFrame,
                 widget.shortcuts,
                 widget.pageCommands,
@@ -3055,6 +3094,11 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                   final insets = mobileFullScreen
                       ? MediaQuery.paddingOf(context)
                       : EdgeInsets.zero;
+                  // Keep the picture edge-to-edge. Inline players above
+                  // details receive zero bottom padding from the page.
+                  final bottomInset = widget.fullScreen
+                      ? 0.0
+                      : MediaQuery.paddingOf(context).bottom;
                   final rateFeedback =
                       !locked &&
                           (widget.shortcuts.rateFeedback ||
@@ -3502,7 +3546,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                 builder: (context, snapshot) => Positioned(
                                   left: 0,
                                   right: 0,
-                                  bottom: 0,
+                                  bottom: bottomInset,
                                   child: RepaintBoundary(
                                     child: IgnorePointer(
                                       child: CustomPaint(
@@ -3572,6 +3616,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                 ),
                               ),
                             Positioned.fill(
+                              bottom: bottomInset,
                               child: _BottomPlayerLayers(
                                 controlsVisible: controls && widget.active,
                                 subtitleBottomPadding:

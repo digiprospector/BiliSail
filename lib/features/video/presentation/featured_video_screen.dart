@@ -24,6 +24,7 @@ import '../../../domain/user.dart';
 import '../../../domain/video.dart';
 import '../../../shared/ui/content_link_scope.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/featured_navigation_scope.dart';
 import '../../../shared/ui/featured_paging_scope.dart';
 import '../../../shared/ui/featured_selection_scope.dart';
@@ -60,6 +61,7 @@ class FeaturedVideoScreen extends StatelessWidget {
     required this.onOpenUser,
     required this.splitWidth,
     this.onSearchTag,
+    this.onTitleChanged,
     this.onOpenDetails,
     this.onReturnToVideo,
     this.seedAttribution,
@@ -70,6 +72,7 @@ class FeaturedVideoScreen extends StatelessWidget {
   final VoidCallback onLogin;
   final ValueChanged<UserId> onOpenUser;
   final ValueChanged<String>? onSearchTag;
+  final ValueChanged<String>? onTitleChanged;
   final int splitWidth;
   final void Function(VideoId id, String? cid, Duration? position)?
   onOpenDetails;
@@ -628,6 +631,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
       if (id != current?.id) ref.watch(videoDetailProvider(id));
     }
     if (!permitted) return const SizedBox.expand();
+    screen.onTitleChanged?.call(
+      detail?.value?.summary.title ?? current?.title ?? '',
+    );
     if (active && _appVisible) {
       if (current != null &&
           detail?.value != null &&
@@ -702,6 +708,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                         onAction: feed.hasMore ? feed.load : feed.refresh,
                       )
               : _withPanel(
+                  video: current.id,
                   wide: wide,
                   height: widget.bounds.maxHeight,
                   info: openPanel == null
@@ -750,10 +757,10 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
               ),
             ),
           if (restoreBottomNavigation != null && needsNavigationFallback) ...[
-            const PositionedDirectional(
+            PositionedDirectional(
               end: 8,
-              bottom: 8,
-              child: Material(
+              bottom: 8 + MediaQuery.paddingOf(context).bottom,
+              child: const Material(
                 color: Colors.black54,
                 child: FeaturedNavigationToggle(color: Colors.white),
               ),
@@ -777,6 +784,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
   }
 
   Widget _withPanel({
+    required VideoId video,
     required Widget player,
     required Widget? info,
     required bool wide,
@@ -787,24 +795,58 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
         right: wide && info != null ? PlaybackSplitLayout.sidebarWidth : 0,
         child: player,
       ),
-      if (info != null && !wide)
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _closePanel,
+      // The player receives its final constraints once. Only the overlay
+      // moves, and an outgoing panel cannot follow a different video or view.
+      Positioned.fill(
+        child: AppReveal(
+          key: ValueKey((video, refreshRevision, _fullScreen)),
+          duration: const Duration(milliseconds: 200),
+          builder: (progress, child) => ClipRect(
+            child: Stack(
+              children: [
+                if (!wide && info != null)
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _closePanel,
+                    ),
+                  ),
+                Positioned(
+                  key: const ValueKey('featured-panel-position'),
+                  right: 0,
+                  left: wide ? null : 0,
+                  top: wide || _television ? 0 : null,
+                  bottom: 0,
+                  width: wide ? PlaybackSplitLayout.sidebarWidth : null,
+                  height: wide || _television ? null : height * .62,
+                  child: SlideTransition(
+                    position: Tween(
+                      begin: wide
+                          ? const Offset(
+                              12 / PlaybackSplitLayout.sidebarWidth,
+                              0,
+                            )
+                          : const Offset(0, 1),
+                      end: Offset.zero,
+                    ).animate(progress),
+                    child: RepaintBoundary(
+                      key: const ValueKey('featured-info-panel'),
+                      child: child,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
+          child: info == null
+              ? null
+              : ContentTransition(
+                  identity: panel,
+                  motion: ContentMotion.replace,
+                  child: info,
+                ),
         ),
-      if (info != null)
-        Positioned(
-          key: const ValueKey('featured-info-panel'),
-          right: 0,
-          left: wide ? null : 0,
-          top: wide || _television ? 0 : null,
-          bottom: 0,
-          width: wide ? PlaybackSplitLayout.sidebarWidth : null,
-          height: wide || _television ? null : height * .62,
-          child: info,
-        ),
+      ),
     ],
   );
 
@@ -1011,6 +1053,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
         child: FeaturedPagingScope(
           paging: _paging,
           fullScreenLayout: (player) => _withPanel(
+            video: item.id,
             player: player,
             info: info,
             wide: wide,
@@ -1136,7 +1179,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
       ),
       _Info.description => ListView(
         key: ValueKey(detail.summary.id),
-        padding: const EdgeInsets.only(bottom: 16),
+        padding: EdgeInsets.only(
+          bottom: 16 + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           _FeaturedIntroduction(
             video: detail,

@@ -132,8 +132,17 @@ void main() {
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(390, 844);
+        tester.view.display.size = tester.view.physicalSize;
+        addTearDown(tester.view.display.resetSize);
         addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.view.resetPhysicalSize);
+        void expectStatusBar(Brightness brightness) {
+          if (defaultTargetPlatform != TargetPlatform.iOS) return;
+          final style = tester.binding.renderViews.single.debugLayer!
+              .find<SystemUiOverlayStyle>(const Offset(195, 0));
+          expect(style?.statusBarBrightness, brightness);
+        }
+
         final engine = _FakeEngine();
         final session = _session(engine);
         final window = _FakeWindowService(desktop: false);
@@ -178,6 +187,7 @@ void main() {
         await _pumpFrames(tester);
         final opens = engine.opens;
         final mini = find.byKey(const ValueKey('mobile-mini-player'));
+        expectStatusBar(Brightness.dark);
         await _showControls(tester);
         await tester.tap(findMaterialTooltip('收起视频信息'));
         await _pumpFrames(tester);
@@ -194,6 +204,7 @@ void main() {
         await _pumpFrames(tester);
         expect(mini, findsOneWidget);
         expect(router.routeInformationProvider.value.uri.path, '/');
+        expectStatusBar(Brightness.light);
         expect(engine.maxSurfaces, 1);
         expect(engine.activeSurfaces, 1);
         expect(engine.currentSnapshot.desiredPlaying, isTrue);
@@ -205,6 +216,7 @@ void main() {
         await _pumpFrames(tester);
         expect(mini, findsNothing);
         expect(router.routeInformationProvider.value.uri.path, path);
+        expectStatusBar(Brightness.dark);
         expect(engine.currentSnapshot.position, const Duration(seconds: 27));
         expect(engine.currentSnapshot.desiredPlaying, isFalse);
         expect(engine.opens, opens);
@@ -227,6 +239,7 @@ void main() {
         await _pumpFrames(tester);
         expect(window.fullScreen, isFalse);
         expect(mini, findsOneWidget);
+        expectStatusBar(Brightness.light);
         await tester.tap(findMaterialTooltip('播放'));
         await _pumpFrames(tester);
         await tester.tap(findMaterialTooltip('关闭小窗'));
@@ -1070,7 +1083,7 @@ void main() {
                 _, {
                 required mode,
                 required continuousPlayback,
-                required continuousRelatedPlayback,
+                required videoContinuation,
                 required isCurrent,
               }) {
                 lookups++;
@@ -7045,6 +7058,56 @@ void main() {
     );
   }
 
+  testWidgets(
+    'edge-to-edge featured picture keeps actions and controls above gestures',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        _app(
+          session,
+          _FakeWindowService(desktop: false),
+          const AppSettings.defaults(),
+          featured: true,
+          playerHeight: 844,
+        ),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      final picture = find.byKey(const ValueKey('player-surface-tap-target'));
+      final controls = find.byKey(const ValueKey('player-controls'));
+      final actions = find.byType(FeaturedVideoActions);
+      final rect = tester.getRect(picture);
+      final initialActions = tester.getRect(actions);
+      final opens = engine.opens;
+      expect(rect.bottom, 844);
+      expect(tester.getRect(controls).bottom, rect.bottom);
+      for (final bottom in [34.0, 24.0, 0.0]) {
+        tester.view.padding = tester.view.viewPadding = FakeViewPadding(
+          bottom: bottom,
+        );
+        await _pumpFrames(tester);
+        expect(tester.getRect(picture), rect);
+        expect(tester.getRect(controls).bottom, rect.bottom - bottom);
+        expect(
+          tester.getRect(actions).bottom,
+          closeTo(initialActions.bottom - bottom, .01),
+        );
+        expect(engine.opens, opens);
+      }
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   for (final (width, kind) in [
     (800.0, PointerDeviceKind.mouse),
     (360.0, PointerDeviceKind.touch),
@@ -7954,6 +8017,139 @@ void main() {
     );
   }
 
+  for (final mode in ['audio', 'error']) {
+    testWidgets(
+      'iOS fullscreen protects the $mode header without a top inset',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(844, 390);
+        tester.view.display.size = tester.view.physicalSize;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.view.display.resetSize);
+        final window = await _iosWindow(tester);
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        addTearDown(session.close);
+        await tester.pumpWidget(
+          _app(session, window, const AppSettings.defaults()),
+        );
+        await _pumpFrames(tester);
+        await _showControls(tester);
+        await tester.tap(findMaterialTooltip('全屏（F）'));
+        await _pumpFrames(tester);
+        expect(window.isFullScreen, isTrue);
+        await _reportStatusBarHeight(tester, 44);
+        if (mode == 'audio') {
+          await session.setAudioOnly(true);
+        } else {
+          engine._failures.add(
+            PlayerFailure(
+              PlayerFailureKind.nativePlayback,
+              '测试播放错误',
+              engine.currentSnapshot.generation,
+            ),
+          );
+        }
+        await _pumpFrames(tester);
+        final action = find.byKey(const ValueKey('player-back'));
+        expect(
+          mode == 'audio' ? find.text('听视频') : findMaterialTooltip('播放错误选项'),
+          findsOneWidget,
+        );
+        expect(tester.getTopLeft(action).dy, greaterThanOrEqualTo(44));
+        await _reportStatusBarHeight(tester, 0);
+        // The error toolbar also centers the action within a minimum height.
+        expect(tester.getTopLeft(action).dy, lessThan(12));
+        await tester.tap(action);
+        await _pumpFrames(tester);
+        expect(window.isFullScreen, isFalse);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets(
+    'iOS fullscreen yields the header to a visible system bar without a top inset',
+    (tester) async {
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = const Size(2436, 1125);
+      const sides = FakeViewPadding(left: 132, right: 132, bottom: 63);
+      tester.view.padding = tester.view.viewPadding = sides;
+      addTearDown(tester.view.reset);
+      final window = await _iosWindow(tester);
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playerClockProvider.overrideWithValue(
+              () => DateTime(2026, 1, 1, 22, 46),
+            ),
+            playerBatteryReaderProvider.overrideWithValue(
+              () async => (percent: 98, charging: false),
+            ),
+          ],
+          child: _app(session, window, const AppSettings.defaults()),
+        ),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      await tester.tap(findMaterialTooltip('全屏（F）'));
+      await _pumpFrames(tester);
+      final surface = tester.state(find.byType(VideoSurface));
+      final opens = engine.opens;
+      final back = find.byKey(const ValueKey('player-back'));
+      final origin = tester.getTopLeft(back);
+      expect(find.text('22:46'), findsOneWidget);
+      expect(find.text('98%'), findsOneWidget);
+
+      await tester.tap(findMaterialTooltip('锁定播放控件'));
+      await _pumpFrames(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await _pumpFrames(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _reportStatusBarHeight(tester, 132);
+      expect(findMaterialTooltip('解锁播放控件'), findsOneWidget);
+      expect(back, findsNothing);
+      expect(find.text('22:46'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await _pumpFrames(tester);
+      expect(window.isFullScreen, isTrue);
+      expect(find.text('22:46'), findsNothing);
+      expect(find.text('98%'), findsNothing);
+      expect(tester.getTopLeft(back), origin + const Offset(0, 44));
+      expect(
+        tester.getTopLeft(find.byIcon(Icons.tune)).dy,
+        greaterThanOrEqualTo(44),
+      );
+      expect(find.byKey(const ValueKey('player-mobile-title')), findsOneWidget);
+      // UIKit can deliver safe-area metrics separately from the status bar.
+      tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+        top: 150,
+        left: 132,
+        right: 132,
+        bottom: 63,
+      );
+      await _pumpFrames(tester);
+      expect(tester.getTopLeft(back), origin + const Offset(0, 50));
+      await _reportStatusBarHeight(tester, 0);
+      expect(find.text('22:46'), findsOneWidget);
+      expect(find.text('98%'), findsOneWidget);
+      expect(tester.getTopLeft(back), origin + const Offset(0, 50));
+      tester.view.padding = tester.view.viewPadding = sides;
+      await _pumpFrames(tester);
+      expect(tester.getTopLeft(back), origin);
+      expect(tester.state(find.byType(VideoSurface)), same(surface));
+      expect(engine.opens, opens);
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets('iOS landscape fullscreen keeps top danmaku above the inset', (
     tester,
   ) async {
@@ -8022,6 +8218,15 @@ void main() {
     expect(
       tester.getTopLeft(back).dy,
       greaterThanOrEqualTo(reportedInsets.top),
+    );
+    // An iPad in split view still has a black video surface in fullscreen.
+    tester.view.display.size = const Size(1366, 1024);
+    await _pumpFrames(tester);
+    expect(
+      tester.binding.renderViews.single.debugLayer!
+          .find<SystemUiOverlayStyle>(const Offset(466, 10))
+          ?.statusBarBrightness,
+      Brightness.dark,
     );
     await tester.pumpWidget(const SizedBox());
     await _pumpFrames(tester);
@@ -14110,6 +14315,31 @@ Future<void> _pinTouchRate(WidgetTester tester) async {
   final gesture = await _startRateHold(tester);
   await gesture.moveBy(const Offset(0, -60));
   await gesture.up();
+  await _pumpFrames(tester);
+}
+
+Future<WindowService> _iosWindow(WidgetTester tester) async {
+  const channel = MethodChannel('bilisail/mobile_window');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  for (final target in [SystemChannels.platform, channel]) {
+    messenger.setMockMethodCallHandler(target, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(target, null));
+  }
+  final window = _MobileWindowService();
+  await window.initialize();
+  addTearDown(window.dispose);
+  return window;
+}
+
+Future<void> _reportStatusBarHeight(WidgetTester tester, double pixels) async {
+  const channel = MethodChannel('bilisail/mobile_window');
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    channel.name,
+    channel.codec.encodeMethodCall(
+      MethodCall('statusBarHeightChanged', pixels),
+    ),
+    null,
+  );
   await _pumpFrames(tester);
 }
 
