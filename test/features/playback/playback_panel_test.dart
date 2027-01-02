@@ -63,6 +63,8 @@ import 'package:bilisail/core/platform/window_service.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/playback/application/playback_session.dart';
+import 'package:bilisail/features/playback/application/danmaku_interaction_controller.dart';
+import 'package:bilisail/features/playback/domain/danmaku_interaction.dart';
 import 'package:bilisail/features/playback/application/playback_manager.dart';
 import 'package:bilisail/features/playback/domain/playback_repository.dart';
 import 'package:bilisail/features/playback/domain/high_energy_trend.dart';
@@ -89,11 +91,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/douyin_sans_test_font.dart';
+
 part 'television_playback_cases.dart';
+part 'danmaku_interaction_cases.dart';
 
 final _composerScopeProvider = Provider<String>((ref) => 'root');
 
 void main() {
+  _danmakuInteractionCases();
   testWidgets(
     'mobile handover offers a voluntary downgrade only for the current network',
     (tester) async {
@@ -497,7 +503,8 @@ void main() {
         final title = tester
             .getCenter(find.byKey(const ValueKey('player-mobile-title')))
             .dy;
-        expect(tester.getCenter(find.byIcon(Icons.tune)).dy, navigation);
+        final tool = size.width > size.height ? Icons.tune : Icons.more_horiz;
+        expect(tester.getCenter(find.byIcon(tool)).dy, navigation);
         expect(tester.getCenter(find.byIcon(Icons.battery_5_bar)).dy, title);
         expect(tester.getCenter(find.text('68%')).dy, title);
         expect(tester.getCenter(find.text('19:42')).dy, title);
@@ -1658,6 +1665,133 @@ void main() {
     },
   );
 
+  testWidgets(
+    'desktop mini player shares the danmaku toggle and waits for video frames',
+    (tester) async {
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      final window = _MiniWindowService(desktop: true);
+      addTearDown(session.close);
+      var settings = AppSettings(danmakuEnabled: false);
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _app(
+            session,
+            window,
+            settings,
+            onToggleComments: () => setState(() {
+              settings = settings.copyWith(
+                danmakuEnabled: !settings.danmakuEnabled,
+              );
+            }),
+          ),
+        ),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      await session.pause();
+      window.onMiniPlayerRequested?.call();
+      await _pumpFrames(tester);
+      final overlay = find.byType(DanmakuOverlay);
+      expect(overlay, findsNothing);
+      await tester.tap(findMaterialTooltip('开启弹幕'));
+      await _pumpFrames(tester);
+      expect(session.danmakuEnabled, isTrue);
+      expect(
+        tester.widget<DanmakuOverlay>(overlay).controller,
+        same(session.danmaku),
+      );
+      expect(findMaterialTooltip('关闭弹幕').hitTestable(), findsOneWidget);
+      engine.frameReady.value = false;
+      await tester.pump();
+      expect(overlay, findsNothing);
+      engine.frameReady.value = true;
+      await tester.pump();
+      expect(overlay, findsOneWidget);
+      final mini = find.byKey(const ValueKey('mini-player'));
+      await tester.tap(mini);
+      await _pumpSurfaceTap(tester);
+      expect(findMaterialTooltip('关闭弹幕'), findsNothing);
+      expect(overlay, findsOneWidget);
+      await tester.tap(mini);
+      await _pumpSurfaceTap(tester);
+      await tester.tap(findMaterialTooltip('关闭弹幕'));
+      await _pumpFrames(tester);
+      expect(overlay, findsNothing);
+      await tester.tap(findMaterialTooltip('还原播放页'));
+      await _pumpFrames(tester);
+      expect(findMaterialTooltip('开启弹幕'), findsOneWidget);
+      expect(overlay, findsNothing);
+      expect(session.danmakuEnabled, isFalse);
+      expect(session.snapshots.value.desiredPlaying, isFalse);
+      expect(engine.opens, 1);
+      expect(engine.maxSurfaces, 1);
+    },
+  );
+
+  testWidgets(
+    'desktop mini player scales only danmaku and preserves active comments',
+    (tester) async {
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      final window = _MiniWindowService(desktop: true);
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        _app(session, window, AppSettings(danmakuFontScale: 1.2)),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      await session.pause();
+      session.danmaku.replaceEvents(const [
+        DanmakuEvent(id: 'active', at: Duration.zero, text: 'active'),
+      ]);
+      session.danmaku.seekConfirmed(const Duration(seconds: 4));
+      await _pumpFrames(tester);
+      final comment = session.danmaku.frame().single.event;
+      final layouts = session.danmaku.textLayoutBuildCount;
+      window.onMiniPlayerRequested?.call();
+      await _pumpFrames(tester);
+
+      Offset paintedUnit(Finder finder) {
+        final box = tester.renderObject<RenderBox>(finder);
+        return box.localToGlobal(const Offset(1, 1)) -
+            box.localToGlobal(Offset.zero);
+      }
+
+      final overlay = find.byType(DanmakuOverlay);
+      for (final (size, scale) in [
+        (const Size(800, 450), 1.0),
+        (const Size(640, 360), 1.0),
+        (const Size(400, 225), .625),
+        (const Size(800, 270), .75),
+        (const Size(320, 480), .5),
+        (const Size(240, 135), .5),
+        (const Size(800, 450), 1.0),
+        (const Size(400, 225), .625),
+      ]) {
+        tester.view.physicalSize = size * tester.view.devicePixelRatio;
+        await _pumpFrames(tester);
+        expect(tester.getSize(overlay), size / scale);
+        expect(paintedUnit(overlay), Offset(scale, scale));
+        expect(paintedUnit(find.byType(VideoSurface)), const Offset(1, 1));
+        expect(findMaterialTooltip('关闭弹幕').hitTestable(), findsOneWidget);
+        expect(session.danmaku.frame().single.event, same(comment));
+        expect(session.danmaku.textLayoutBuildCount, layouts);
+        expect(tester.takeException(), isNull);
+      }
+      await tester.tap(findMaterialTooltip('还原播放页'));
+      await _pumpFrames(tester);
+      expect(paintedUnit(overlay), const Offset(1, 1));
+      expect(session.danmaku.frame().single.event, same(comment));
+      expect(engine.opens, 1);
+      expect(engine.maxSurfaces, 1);
+    },
+  );
+
   for (final desktop in [true, false]) {
     testWidgets(
       'mini player preserves session, pause intent and one surface desktop=$desktop',
@@ -1682,6 +1816,9 @@ void main() {
         if (desktop) {
           await tester.tap(find.byKey(const ValueKey('mini-player')));
           await _pumpSurfaceTap(tester);
+        } else {
+          expect(find.byType(DanmakuOverlay), findsNothing);
+          expect(findMaterialTooltip('关闭弹幕'), findsNothing);
         }
         final seeks = engine.seeks;
         await tester.drag(find.byType(Slider), const Offset(40, 0));
@@ -2071,7 +2208,7 @@ void main() {
   );
   for (final mode in WorkspaceNavigationMode.values) {
     testWidgets(
-      'iOS playback navigation stays reachable and fullscreen Back preserves ${mode.name}',
+      'mobile playback navigation stays reachable and fullscreen Back preserves ${mode.name}',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(390, 844);
@@ -2120,27 +2257,39 @@ void main() {
         await session.seek(const Duration(seconds: 45));
         await _pumpFrames(tester);
         expect(find.byKey(const ValueKey('player-controls')), findsNothing);
-        final inPlayer = mode == WorkspaceNavigationMode.multipleTabs;
-        final home = find.byKey(
-          ValueKey(inPlayer ? 'player-home' : 'workspace-playback-home'),
+        final home = find.byKey(const ValueKey('player-home'));
+        final back = find.byKey(const ValueKey('player-back'));
+        final close = findMaterialTooltip('关闭播放');
+        expect(
+          find.byKey(const ValueKey('workspace-playback-header')),
+          findsNothing,
         );
-        if (!inPlayer) {
-          expect(home.hitTestable(), findsOneWidget);
-          expect(tester.getTopLeft(home).dy, greaterThanOrEqualTo(47));
+        if (mode != WorkspaceNavigationMode.multipleTabs) {
+          final surface = find.byKey(
+            const ValueKey('player-surface-tap-target'),
+          );
+          expect(tester.getTopLeft(surface).dy, 47);
         }
+        expect(home.hitTestable(), findsNothing);
+        expect(back.hitTestable(), findsNothing);
+        expect(close.hitTestable(), findsNothing);
         await _showControls(tester);
         expect(home.hitTestable(), findsOneWidget);
+        expect(back.hitTestable(), findsOneWidget);
+        expect(tester.getTopLeft(back).dy, greaterThanOrEqualTo(47));
         expect(
-          find.byKey(const ValueKey('player-back')),
-          inPlayer ? findsOneWidget : findsNothing,
+          close.hitTestable(),
+          mode == WorkspaceNavigationMode.dualTabs
+              ? findsOneWidget
+              : findsNothing,
         );
         expect(findMaterialTooltip('回到主页'), findsOneWidget);
         final opens = engine.opens;
         final generation = session.sourceGeneration;
         await tester.tap(findMaterialTooltip('全屏（F）'));
         await _pumpFrames(tester);
-        final back = find.byKey(const ValueKey('player-back'));
         expect(back.hitTestable(), findsOneWidget);
+        expect(close.hitTestable(), findsNothing);
         expect(tester.getTopLeft(back).dy, greaterThanOrEqualTo(47));
         tester.view.physicalSize = const Size(844, 390);
         tester.view.padding = const FakeViewPadding(
@@ -2173,7 +2322,8 @@ void main() {
         Navigator.of(fullScreenContext).pop();
         await _pumpFrames(tester);
         expect(window.fullScreen, isTrue);
-        if (mode == WorkspaceNavigationMode.singlePage) {
+        if (mode == WorkspaceNavigationMode.singlePage ||
+            defaultTargetPlatform == TargetPlatform.android) {
           await tester.tap(back);
         } else {
           await tester.flingFrom(
@@ -2193,11 +2343,29 @@ void main() {
         expect(engine.maxSurfaces, 1);
         expect(engine.currentSnapshot.position, const Duration(seconds: 45));
         expect(engine.currentSnapshot.desiredPlaying, isFalse);
+        if (mode == WorkspaceNavigationMode.dualTabs) {
+          tester.view.physicalSize = const Size(320, 640);
+          tester.view.padding = const FakeViewPadding(top: 20);
+          await session.setAudioOnly(true);
+          await _pumpFrames(tester);
+          expect(back.hitTestable(), findsOneWidget);
+          expect(home.hitTestable(), findsOneWidget);
+          expect(close.hitTestable(), findsOneWidget);
+          await tester.tap(close);
+          await tester.pumpAndSettle();
+          expect(router.routeInformationProvider.value.uri.path, '/');
+          expect(find.byType(PlaybackPanel, skipOffstage: false), findsNothing);
+          expect(findMaterialTooltip('返回播放'), findsNothing);
+        }
         await tester.pumpWidget(const SizedBox());
         await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
       },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      variant: TargetPlatformVariant({
+        TargetPlatform.iOS,
+        if (mode != WorkspaceNavigationMode.multipleTabs)
+          TargetPlatform.android,
+      }),
     );
   }
   for (final fullScreen in [false, true]) {
@@ -2239,39 +2407,25 @@ void main() {
           await _showControls(tester);
           await tester.tap(findMaterialTooltip('更多播放选项'));
           await tester.pumpAndSettle();
-          if (!fullScreen) {
-            final audio = find.widgetWithText(ExpansionTile, '音质');
-            await tester.ensureVisible(audio);
-            await tester.pumpAndSettle();
-            await tester.tap(audio);
-            await tester.pumpAndSettle();
-          }
+          final audio = find.widgetWithText(ExpansionTile, '音质');
+          await tester.ensureVisible(audio);
+          await tester.pumpAndSettle();
+          await tester.tap(audio);
+          await tester.pumpAndSettle();
         }
 
-        String label(String quality) => fullScreen ? '音质 $quality' : quality;
-        Finder choice(String quality) => fullScreen
-            ? find.widgetWithText(
-                CheckedPopupMenuItem<VoidCallback>,
-                label(quality),
-              )
-            : find.byWidgetPredicate(
-                (widget) =>
-                    widget is ListTile &&
-                    widget.title is Text &&
-                    (widget.title as Text).data == quality,
-              );
-        bool checked(String quality) {
-          if (fullScreen) {
-            return tester
-                .widget<CheckedPopupMenuItem<VoidCallback>>(choice(quality))
-                .checked;
-          }
-          return tester.widget<ListTile>(choice(quality)).selected;
-        }
+        Finder choice(String quality) => find.byWidgetPredicate(
+          (widget) =>
+              widget is ListTile &&
+              widget.title is Text &&
+              (widget.title as Text).data == quality,
+        );
+        bool checked(String quality) =>
+            tester.widget<ListTile>(choice(quality)).selected;
 
         await openChoices();
         expect(checked('AAC · 192K'), isTrue);
-        expect(find.text(label('杜比音频')), findsNothing);
+        expect(find.text('杜比音频'), findsNothing);
         final lossless = choice('Hi-Res / FLAC 无损');
         await tester.ensureVisible(lossless);
         await tester.pumpAndSettle();
@@ -2283,8 +2437,7 @@ void main() {
         expect(engine.currentSnapshot.rate, 1.5);
         expect(engine.currentSnapshot.volume, 36);
         expect(engine.currentSnapshot.desiredPlaying, isFalse);
-        if (!fullScreen &&
-            findMaterialTooltip('关闭更多播放选项').evaluate().isNotEmpty) {
+        if (findMaterialTooltip('关闭更多播放选项').evaluate().isNotEmpty) {
           await tester.tap(findMaterialTooltip('关闭更多播放选项'));
           await tester.pumpAndSettle();
         }
@@ -2486,9 +2639,13 @@ void main() {
           expect(findMaterialTooltip('发送弹幕'), findsOneWidget);
           expect(findMaterialTooltip('更多播放选项'), findsOneWidget);
           expect(find.byIcon(Icons.more_horiz), findsOneWidget);
+          final liveQuality = findMaterialTooltip('直播清晰度与线路');
+          expect(
+            liveQuality.hitTestable(),
+            session.isLive && textScale == 1 ? findsOneWidget : findsNothing,
+          );
           for (final tooltip in [
             '清晰度',
-            '直播清晰度与线路',
             '播放速度',
             '音量',
             '字幕',
@@ -2512,9 +2669,10 @@ void main() {
                   .whereType<String>()
                   .toList()
                 ..sort();
+          final pinInMore = session.canListen && content != 'offline';
           final expectedTopButtons = [
             '迷你小窗',
-            '置顶',
+            if (!pinInMore) '置顶',
             '返回',
             '回到主页',
             if (content != 'offline') '投屏',
@@ -2534,6 +2692,10 @@ void main() {
           await tester.tap(findMaterialTooltip('更多播放选项'));
           await tester.pumpAndSettle();
           final drawer = find.byKey(const ValueKey('player-more-dialog'));
+          expect(
+            find.widgetWithText(ListTile, '置顶'),
+            pinInMore ? findsOneWidget : findsNothing,
+          );
           for (final label in [
             '播放',
             '暂停',
@@ -2582,7 +2744,10 @@ void main() {
             session.isLive ? findsOneWidget : findsNothing,
           );
           if (!session.isLive) {
-            await tester.tap(find.widgetWithText(ExpansionTile, '播放速度'));
+            final speeds = find.widgetWithText(ExpansionTile, '播放速度');
+            await tester.ensureVisible(speeds);
+            await tester.pumpAndSettle();
+            await tester.tap(speeds);
             await tester.pumpAndSettle();
             await tester.pump(const Duration(seconds: 6));
             final rate = find.widgetWithText(ListTile, '3.0x');
@@ -3483,9 +3648,6 @@ void main() {
               findMaterialTooltip('重新加载直播').hitTestable(),
               session.isLive ? findsOneWidget : findsNothing,
             );
-            for (final key in ['compact-playback-actions']) {
-              expect(find.byKey(ValueKey(key)), findsNothing);
-            }
             for (final key in ['player-back', 'player-home']) {
               expect(find.byKey(ValueKey(key)).hitTestable(), findsOneWidget);
             }
@@ -3914,6 +4076,187 @@ void main() {
     await mouse.removePointer();
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets(
+      'portrait controls use the same width budget with and without fullscreen scale=$scale',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        _usePhoneDisplay(tester);
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        final window = _FakeWindowService(desktop: false);
+        addTearDown(session.close);
+        await tester.pumpWidget(
+          PlaybackInfoScope(
+            showInfo: false,
+            tooltip: '展开视频信息',
+            onToggle: () {},
+            child: _app(
+              session,
+              window,
+              const AppSettings.defaults(),
+              theme: BiliTheme.light().copyWith(
+                platform: TargetPlatform.android,
+              ),
+              playerHeight: 500,
+              textScale: scale,
+              nextPart: () {},
+              composer: (_) => const SizedBox(height: 36, child: TextField()),
+            ),
+          ),
+        );
+        await _pumpFrames(tester);
+        engine._emit(
+          engine.currentSnapshot.copyWith(
+            videoDimensions: const VideoDimensions(1080, 1920),
+          ),
+        );
+        await _pumpFrames(tester);
+        await _showControls(tester);
+
+        final bar = find.byKey(const ValueKey('small-window-control-row'));
+        final header = find.byKey(const ValueKey('player-control-title-layer'));
+        final more = findMaterialTooltip('更多播放选项');
+        final horizontal = find.byWidgetPredicate(
+          (widget) =>
+              widget is Scrollable &&
+              axisDirectionToAxis(widget.axisDirection) == Axis.horizontal,
+        );
+        List<double> positions(bool fullscreen) {
+          expect(bar, findsOneWidget);
+          expect(more, findsOneWidget);
+          expect(
+            find.descendant(of: header, matching: more.hitTestable()),
+            findsOneWidget,
+          );
+          for (final region in [header, bar]) {
+            expect(
+              find.descendant(of: region, matching: horizontal),
+              findsNothing,
+            );
+          }
+          final time = find.byKey(const ValueKey('player-time-label'));
+          final actions = [
+            findMaterialTooltip('暂停（空格）'),
+            findMaterialTooltip('下一集'),
+            time,
+            findMaterialTooltip('发送弹幕'),
+            findMaterialTooltip('关闭弹幕'),
+            findMaterialTooltip(fullscreen ? '返回播放页并展开信息' : '展开视频信息'),
+            findMaterialTooltip(fullscreen ? '退出全屏（Esc）' : '全屏（F）'),
+          ];
+          final xs = <double>[];
+          for (final action in actions) {
+            expect(find.descendant(of: bar, matching: action), findsOneWidget);
+            if (action != time) {
+              expect(action.hitTestable(), findsOneWidget);
+            }
+            xs.add(tester.getCenter(action).dx);
+          }
+          expect(xs, orderedEquals([...xs]..sort()));
+          return xs;
+        }
+
+        final inline = positions(false);
+        await tester.tap(findMaterialTooltip('全屏（F）'));
+        await _pumpFrames(tester);
+        expect(window.orientations.last, FullScreenOrientation.portrait);
+        expect(positions(true), inline);
+        expect(findMaterialTooltip('锁定播放控件').hitTestable(), findsOneWidget);
+        var previous = <String>{};
+        for (final width in [
+          320.0,
+          360.0,
+          390.0,
+          452.0,
+          453.0,
+          500.0,
+          550.0,
+          700.0,
+        ]) {
+          tester.view.physicalSize = Size(width, 844);
+          await _pumpFrames(tester);
+          final direct = <String>{};
+          for (final label in ['清晰度', '播放速度']) {
+            final button = findMaterialTooltip(label);
+            if (button.evaluate().isNotEmpty) {
+              expect(button.hitTestable(), findsOneWidget);
+              direct.add(label);
+            }
+          }
+          expect(direct, containsAll(previous), reason: 'width=$width');
+          previous = direct;
+          if (bar.evaluate().isNotEmpty) {
+            expect(
+              find.descendant(of: bar, matching: horizontal),
+              findsNothing,
+            );
+            await tester.tap(more);
+            await tester.pumpAndSettle();
+            for (final label in ['清晰度', '播放速度']) {
+              expect(
+                find.widgetWithText(ExpansionTile, label),
+                direct.contains(label) ? findsNothing : findsOneWidget,
+              );
+            }
+            await tester.tap(findMaterialTooltip('关闭更多播放选项'));
+            await tester.pumpAndSettle();
+          }
+          expect(tester.takeException(), isNull);
+        }
+        if (scale == 1) expect(previous, containsAll(['清晰度', '播放速度']));
+        expect(engine.opens, 1);
+        expect(engine.maxSurfaces, 1);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+    );
+  }
+
+  testWidgets(
+    'compact toolbar moves the editor to More when even the send button cannot fit',
+    (tester) async {
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        PlaybackInfoScope(
+          showInfo: false,
+          tooltip: '展开视频信息',
+          onToggle: () {},
+          child: _app(
+            session,
+            _FakeWindowService(),
+            const AppSettings.defaults(),
+            width: 240,
+            playerHeight: 300,
+            nextPart: () {},
+            composer: (_) => const TextField(),
+          ),
+        ),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      expect(findMaterialTooltip('发送弹幕'), findsNothing);
+      expect(findMaterialTooltip('全屏（F）').hitTestable(), findsOneWidget);
+      await tester.tap(findMaterialTooltip('更多播放选项'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, '发送弹幕'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('player-danmaku-dialog')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('player-more-dialog')), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester);
+    },
+  );
 
   for (final width in [320.0, 999.0, 1440.0]) {
     testWidgets('video info button stays left of fullscreen at $width', (
@@ -4966,6 +5309,185 @@ void main() {
   );
 
   testWidgets(
+    'detail failure groups mobile actions and keeps detached window controls',
+    (tester) async {
+      final pending = Completer<VideoDetail>();
+      final id = _detail.summary.id;
+      final detached = defaultTargetPlatform == TargetPlatform.macOS;
+      var backs = 0, homes = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            videoDetailProvider(id).overrideWith(
+              (_) => pending.isCompleted ? _detail : pending.future,
+            ),
+            relatedVideosProvider(id).overrideWith((_) => const []),
+            videoTagsProvider(id).overrideWith((_) => const []),
+          ],
+          child: InputTestApp(
+            home: Scaffold(
+              body: PlaybackNavigation(
+                replacesWindowButtons: detached,
+                mobilePlayback: !detached,
+                onBack: () => backs++,
+                onHome: () => homes++,
+                child: VideoScreen(
+                  id: id,
+                  playerBuilder: (_, _, _) => const Text('ready'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final back = detached
+          ? find.byKey(const ValueKey('player-back'))
+          : find.text('返回');
+      final home = detached
+          ? find.byKey(const ValueKey('player-home'))
+          : find.text('回到主页');
+      expect(find.text('正在加载视频详情…'), findsOneWidget);
+      expect(back, detached ? findsOneWidget : findsNothing);
+      expect(home, detached ? findsOneWidget : findsNothing);
+      if (!detached) {
+        expect(find.byType(PlaybackNavigationButtons), findsNothing);
+      }
+      pending.completeError(StateError('offline'));
+      await tester.pumpAndSettle();
+      expect(find.text('视频详情加载失败'), findsOneWidget);
+      if (!detached) {
+        expect(find.byType(PlaybackNavigationButtons), findsNothing);
+        final retry = tester.getCenter(find.text('重试'));
+        expect(tester.getCenter(back).dy, retry.dy);
+        expect(tester.getCenter(home).dy, retry.dy);
+        expect(tester.getCenter(back).dx, lessThan(retry.dx));
+        expect(tester.getCenter(home).dx, greaterThan(retry.dx));
+        // A short split pane and large text must leave every action reachable.
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(260, 180);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getCenter(home).dy,
+          greaterThan(tester.getCenter(back).dy),
+        );
+        await tester.ensureVisible(home);
+      }
+      await tester.tap(home);
+      expect(homes, 1);
+      if (!detached) await tester.ensureVisible(back);
+      await tester.tap(back);
+      expect(backs, 1);
+      if (!detached) {
+        tester.view.reset();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('ready'), findsOneWidget);
+      expect(back, findsNothing);
+      expect(home, findsNothing);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.macOS,
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  for (final casting in [false, true]) {
+    testWidgets(
+      'macOS playback window waits for fullscreen exit before Home (casting=$casting)',
+      (tester) async {
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        addTearDown(session.close);
+        final exit = Completer<void>();
+        final window = _DelayedWindow(exitGate: exit)..gate.complete();
+        final devices = FakeCastDevices()..found = [castDevice('a')];
+        var backs = 0, homes = 0;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              playbackSessionProvider.overrideWithValue(session),
+              settingsRepositoryProvider.overrideWithValue(_Settings()),
+              castMediaRepositoryProvider.overrideWithValue(FakeCastMedia()),
+              castDeviceRepositoryFactoryProvider.overrideWithValue(
+                () => devices,
+              ),
+            ],
+            child: InputTestApp(
+              home: Scaffold(
+                body: PlaybackNavigation(
+                  replacesWindowButtons: true,
+                  onBack: () => backs++,
+                  onHome: () => homes++,
+                  child: PlaybackPanel(
+                    detail: _detail,
+                    part: _part,
+                    settings: AppSettings(
+                      playerControlsMode: PlayerControlsMode.click,
+                    ),
+                    onToggleComments: () {},
+                    window: window,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await _pumpFrames(tester);
+        final back = find.byKey(const ValueKey('player-back')).hitTestable();
+        final home = find.byKey(const ValueKey('player-home')).hitTestable();
+        expect(back, findsNothing);
+        expect(home, findsNothing);
+        await _showControls(tester);
+        final opens = engine.opens;
+        if (casting) {
+          await tester.tap(findMaterialTooltip('投屏'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('客厅电视 a'));
+          await tester.pumpAndSettle();
+          expect(session.isCastingRemotely, isTrue);
+        }
+        final fullscreen = findMaterialTooltip(casting ? '全屏' : '全屏（F）');
+        expect(tester.getCenter(back).dx, lessThan(tester.getCenter(home).dx));
+        await tester.tap(back);
+        await tester.pump();
+        expect(backs, 1);
+        await tester.tap(fullscreen);
+        await _pumpFrames(tester);
+        expect(window.fullScreen, isTrue);
+        await tester.tap(home);
+        await _pumpFrames(tester);
+        expect(window.exitCalls, 1);
+        expect(homes, 0);
+        exit.complete();
+        await _pumpFrames(tester);
+        expect(window.fullScreen, isFalse);
+        expect(homes, 1);
+        await tester.tap(fullscreen);
+        await _pumpFrames(tester);
+        await tester.tap(back);
+        await _pumpFrames(tester);
+        expect(window.fullScreen, isFalse);
+        expect(backs, 1);
+        expect(homes, 1);
+        expect(engine.opens, opens);
+        expect(engine.maxSurfaces, 1);
+        expect(session.isCastingRemotely, casting);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+  }
+
+  testWidgets(
     'Android small window retains top navigation and fullscreen actions',
     (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -5645,7 +6167,10 @@ void main() {
     final window = _FakeWindowService();
     final repository = _Settings();
     const defaults = AppSettings.defaults();
-    final theme = BiliTheme.light(font: AppFontPreference.douyinSans);
+    final theme = BiliTheme.light(
+      font: AppFontPreference.installed,
+      systemFontFamily: 'Segoe UI',
+    );
 
     Future<void> updateFont(SubtitleFontPreference font) async {
       await tester.pumpWidget(
@@ -5672,19 +6197,19 @@ void main() {
     await session.selectSubtitle(0);
     await _pumpFrames(tester);
     final generation = session.sourceGeneration;
-    expect(renderedFont(), 'Douyin Sans');
+    expect(renderedFont(), 'Segoe UI');
 
-    await updateFont(SubtitleFontPreference.harmonyOsSans);
-    expect(renderedFont(), 'HarmonyOS Sans');
+    await updateFont(SubtitleFontPreference.douyinSans);
+    expect(renderedFont(), 'Douyin Sans');
     await _showControls(tester);
     await tester.tap(findMaterialTooltip('全屏（F）'));
     await _pumpFrames(tester);
-    expect(renderedFont(), 'HarmonyOS Sans');
+    expect(renderedFont(), 'Douyin Sans');
 
     await updateFont(SubtitleFontPreference.system);
     expect(renderedFont(), isNull);
     await updateFont(SubtitleFontPreference.interface);
-    expect(renderedFont(), 'Douyin Sans');
+    expect(renderedFont(), 'Segoe UI');
     expect(session.sourceGeneration, generation);
     expect(engine.opens, 1);
   });
@@ -6079,7 +6604,7 @@ void main() {
   ]) {
     for (final narrowWindow in [false, true]) {
       testWidgets(
-        'tablet fullscreen follows video and preserves viewport target=$target narrow=$narrowWindow',
+        'tablet fullscreen leaves direction unchanged target=$target narrow=$narrowWindow',
         (tester) async {
           tester.view.devicePixelRatio = 2;
           tester.view.display.size = const Size(2560, 1600);
@@ -6115,8 +6640,12 @@ void main() {
           final opens = engine.opens;
           final generation = session.sourceGeneration;
           for (final systemBack in [false, true]) {
-            // Late decoded dimensions update fullscreen independently of the
-            // tablet's browsing policy, without reopening the source.
+            // Enter with a portrait video on a landscape tablet (#290).
+            engine._emit(
+              engine.currentSnapshot.copyWith(
+                videoDimensions: const VideoDimensions(1080, 1920),
+              ),
+            );
             await tester.tap(findMaterialTooltip('全屏（F）'));
             await _pumpFrames(tester);
             expect(window.isFullScreen, isTrue);
@@ -6134,20 +6663,11 @@ void main() {
               );
               await _pumpFrames(tester);
               expect(
-                platformCalls
-                    .where(
-                      (call) =>
-                          call.method ==
-                          'SystemChrome.setPreferredOrientations',
-                    )
-                    .last
-                    .arguments,
-                dimensions.width > dimensions.height
-                    ? [
-                        'DeviceOrientation.landscapeLeft',
-                        'DeviceOrientation.landscapeRight',
-                      ]
-                    : ['DeviceOrientation.portraitUp'],
+                platformCalls.where(
+                  (call) =>
+                      call.method == 'SystemChrome.setPreferredOrientations',
+                ),
+                isEmpty,
               );
             }
             if (systemBack) {
@@ -6160,13 +6680,10 @@ void main() {
             expect(tester.view.physicalSize, initialSize);
             expect(findMaterialTooltip('全屏（F）'), findsOneWidget);
             expect(
-              platformCalls
-                  .where(
-                    (call) =>
-                        call.method == 'SystemChrome.setPreferredOrientations',
-                  )
-                  .last
-                  .arguments,
+              platformCalls.where(
+                (call) =>
+                    call.method == 'SystemChrome.setPreferredOrientations',
+              ),
               isEmpty,
             );
             expect(
@@ -6714,22 +7231,7 @@ void main() {
     tester.view.physicalSize = const Size(400, 800);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    final orientations = <Object?>[];
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        if (call.method == 'SystemChrome.setPreferredOrientations') {
-          orientations.add(call.arguments);
-        }
-        return null;
-      },
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
+    final orientations = _recordOrientationRequests(tester);
     MockStreamHandlerEventSink? events;
     tester.binding.defaultBinaryMessenger.setMockStreamHandler(
       const EventChannel('bilisail/device_orientation'),
@@ -6869,65 +7371,294 @@ void main() {
     );
   }
 
+  for (final (display, direction, followsVideo) in [
+    (const Size(412, 915), FullScreenDirection.automatic, true),
+    (const Size(1200, 800), FullScreenDirection.automatic, false),
+    (const Size(1200, 800), FullScreenDirection.video, true),
+  ]) {
+    testWidgets(
+      'Android multi-window before manual fullscreen on $display with $direction',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.display.size = display;
+        tester.view.physicalSize = const Size(360, 640);
+        addTearDown(tester.view.reset);
+        addTearDown(tester.view.display.resetSize);
+        final orientations = _recordOrientationRequests(tester);
+        final window = _MobileWindowService();
+        await window.initialize();
+        addTearDown(window.dispose);
+        await window.updateDisplaySize(display);
+        await _sendMultiWindowMode(tester, true);
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        addTearDown(session.close);
+        await tester.pumpWidget(
+          _app(session, window, AppSettings(fullScreenDirection: direction)),
+        );
+        await _pumpFrames(tester);
+        engine._emit(
+          engine.currentSnapshot.copyWith(
+            videoDimensions: const VideoDimensions(1920, 1080),
+          ),
+        );
+        await _pumpFrames(tester);
+        await _showControls(tester);
+        expect(window.isFullScreen, isFalse);
+        orientations.clear();
+        await tester.tap(findMaterialTooltip('全屏（F）'));
+        await _pumpFrames(tester);
+        const landscape = [
+          'DeviceOrientation.landscapeLeft',
+          'DeviceOrientation.landscapeRight',
+        ];
+        expect(orientations, followsVideo ? [landscape] : isEmpty);
+        expect(window.multiWindowMode.value, isTrue);
+        expect(window.isFullScreen, isTrue);
+        expect(tester.getSize(find.byType(Dialog)), const Size(360, 640));
+
+        engine._emit(
+          engine.currentSnapshot.copyWith(
+            videoDimensions: const VideoDimensions(1080, 1920),
+          ),
+        );
+        await _pumpFrames(tester);
+        const portrait = ['DeviceOrientation.portraitUp'];
+        expect(orientations, followsVideo ? [landscape, portrait] : isEmpty);
+        await tester.binding.handlePopRoute();
+        await _pumpFrames(tester);
+        expect(window.isFullScreen, isFalse);
+        expect(window.multiWindowMode.value, isTrue);
+        expect(engine.opens, 1);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  testWidgets('tablet split rotation preserves manual fullscreen intent', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.display.size = const Size(800, 1200);
+    tester.view.physicalSize = const Size(500, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.display.resetSize);
+    addTearDown(tester.view.resetPhysicalSize);
+    final window = _FakeWindowService(desktop: false);
+    final engine = _FakeEngine();
+    final session = _session(engine);
+    addTearDown(session.close);
+    await tester.pumpWidget(
+      _app(session, window, const AppSettings.defaults()),
+    );
+    await _pumpFrames(tester);
+    engine._emit(
+      engine.currentSnapshot.copyWith(
+        videoDimensions: const VideoDimensions(1920, 1080),
+      ),
+    );
+    tester.view.display.size = const Size(1200, 800);
+    // Split-window geometry may stay portrait-shaped on a landscape display.
+    tester.view.physicalSize = const Size(500, 800);
+    await _pumpFrames(tester);
+    expect(window.fullScreen, isFalse);
+    await _showControls(tester);
+    await tester.tap(findMaterialTooltip('全屏（F）'));
+    await _pumpFrames(tester);
+    expect(window.fullScreen, isTrue);
+    expect(window.orientations, [null]);
+    // Moving to a wide layout and then rotating must keep manual fullscreen.
+    tester.view.physicalSize = const Size(600, 400);
+    await _pumpFrames(tester);
+    tester.view.physicalSize = const Size(600, 900);
+    await _pumpFrames(tester);
+    expect(window.fullScreen, isTrue);
+    tester.view.physicalSize = const Size(500, 900);
+    await _pumpFrames(tester);
+    expect(window.fullScreen, isTrue);
+    tester.view.physicalSize = const Size(500, 400);
+    await _pumpFrames(tester);
+    tester.view.display.size = const Size(800, 1200);
+    tester.view.physicalSize = const Size(500, 900);
+    await _pumpFrames(tester);
+    expect(window.fullScreen, isTrue);
+    await tester.binding.handlePopRoute();
+    await _pumpFrames(tester);
+    expect(window.fullScreen, isFalse);
+    expect(window.orientations, [null, null]);
+    expect(engine.opens, 1);
+    expect(engine.maxSurfaces, 1);
+    await tester.pumpWidget(const SizedBox());
+    await _pumpFrames(tester);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('fullscreen override survives source changes and ends on exit', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.display.size = tester.view.physicalSize;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.display.resetSize);
+    final window = _FakeWindowService(desktop: false);
+    final engine = _FakeEngine();
+    final session = _session(engine);
+    addTearDown(session.close);
+    final settings = _Settings()
+      ..value = AppSettings(fullScreenDirection: FullScreenDirection.landscape);
+    await tester.pumpWidget(
+      _app(session, window, settings.value, settingsRepository: settings),
+    );
+    await _pumpFrames(tester);
+    await _showControls(tester);
+    await tester.tap(findMaterialTooltip('全屏（F）'));
+    await _pumpFrames(tester);
+    await session.pause();
+    expect(window.orientations, [FullScreenOrientation.landscape]);
+    Future<void> choose(String label) async {
+      await _showControls(tester);
+      await tester.tap(findMaterialTooltip('播放配置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('本次全屏方向'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, label));
+      await tester.pumpAndSettle();
+      await tester.tap(findMaterialTooltip('关闭'));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('竖屏');
+    expect(window.orientations.last, FullScreenOrientation.portrait);
+    expect(engine.opens, 1);
+    await session.retry();
+    await _pumpFrames(tester);
+    engine._emit(
+      engine.currentSnapshot.copyWith(
+        videoDimensions: const VideoDimensions(1920, 1080),
+      ),
+    );
+    await _pumpFrames(tester);
+    expect(window.orientations.last, FullScreenOrientation.portrait);
+    expect(window.fullScreen, isTrue);
+    await choose('使用默认（横屏）');
+    expect(window.orientations.last, FullScreenOrientation.landscape);
+    await choose('不改变当前方向');
+    expect(window.orientations.last, isNull);
+    expect(settings.value.fullScreenDirection, FullScreenDirection.landscape);
+    await tester.binding.handlePopRoute();
+    await _pumpFrames(tester);
+    expect(window.fullScreen, isFalse);
+    await _showControls(tester);
+    await tester.tap(findMaterialTooltip('全屏（F）'));
+    await _pumpFrames(tester);
+    expect(window.orientations.last, FullScreenOrientation.landscape);
+    expect(engine.maxSurfaces, 1);
+    await tester.pumpWidget(const SizedBox());
+    await _pumpFrames(tester);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets(
-    'narrow tablet windows rotate playback with video fullscreen direction',
+    'explicit fullscreen direction suppresses phone rotation actions',
     (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.display.size = const Size(800, 1200);
-      tester.view.physicalSize = const Size(500, 900);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(tester.view.display.resetSize);
-      addTearDown(tester.view.resetPhysicalSize);
-      final window = _FakeWindowService(desktop: false);
+      _usePhoneDisplay(tester);
+      final events = StreamController<FullScreenOrientation>.broadcast(
+        sync: true,
+      );
+      addTearDown(events.close);
+      final window = _FakeWindowService(
+        desktop: false,
+        orientationEvents: events.stream,
+      );
       final engine = _FakeEngine();
       final session = _session(engine);
       addTearDown(session.close);
-      await tester.pumpWidget(
-        _app(session, window, const AppSettings.defaults()),
-      );
-      await _pumpFrames(tester);
+      Future<void> show(FullScreenDirection direction) async {
+        await tester.pumpWidget(
+          _app(session, window, AppSettings(fullScreenDirection: direction)),
+        );
+        await _pumpFrames(tester);
+      }
+
+      await show(FullScreenDirection.portrait);
       engine._emit(
         engine.currentSnapshot.copyWith(
           videoDimensions: const VideoDimensions(1920, 1080),
         ),
       );
-      tester.view.display.size = const Size(1200, 800);
-      // Split-window geometry may stay portrait-shaped on a landscape display.
-      tester.view.physicalSize = const Size(500, 800);
       await _pumpFrames(tester);
-      expect(window.fullScreen, isTrue);
+      expect(events.hasListener, isFalse);
+      await _showControls(tester);
+      await tester.tap(findMaterialTooltip('全屏（F）'));
+      await _pumpFrames(tester);
+      expect(window.orientations, [FullScreenOrientation.portrait]);
+      await show(FullScreenDirection.landscape);
       expect(window.orientations.last, FullScreenOrientation.landscape);
-      // Moving to a wide layout and then rotating must keep manual fullscreen.
-      tester.view.physicalSize = const Size(600, 400);
-      await _pumpFrames(tester);
-      tester.view.physicalSize = const Size(600, 900);
-      await _pumpFrames(tester);
-      expect(window.fullScreen, isTrue);
-      tester.view.physicalSize = const Size(500, 900);
+      expect(events.hasListener, isFalse);
+      events.add(FullScreenOrientation.landscape);
+      events.add(FullScreenOrientation.portrait);
       await _pumpFrames(tester);
       expect(window.fullScreen, isTrue);
-      tester.view.physicalSize = const Size(500, 400);
-      await _pumpFrames(tester);
-      tester.view.display.size = const Size(800, 1200);
-      tester.view.physicalSize = const Size(500, 900);
-      await _pumpFrames(tester);
-      expect(window.fullScreen, isFalse);
-      expect(
-        window.orientations.whereType<FullScreenOrientation>().every(
-          (orientation) => orientation == FullScreenOrientation.landscape,
-        ),
-        isTrue,
-      );
+      await show(FullScreenDirection.followApp);
       expect(window.orientations.last, isNull);
+      await show(FullScreenDirection.automatic);
+      expect(events.hasListener, isTrue);
+      expect(window.orientations.last, FullScreenOrientation.landscape);
       expect(engine.opens, 1);
-      expect(engine.maxSurfaces, 1);
       await tester.pumpWidget(const SizedBox());
       await _pumpFrames(tester);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets('unfolded fullscreen keeps video direction and releases on exit', (
+  testWidgets(
+    '540 dp TV with standard UI ignores mobile direction preferences',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(960, 540);
+      tester.view.display.size = tester.view.physicalSize;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.display.resetSize);
+      final window = _FakeWindowService(desktop: false);
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        TelevisionScope(
+          enabled: false,
+          televisionDisplay: true,
+          safeInsetPercent: 0,
+          economy: false,
+          chooseMode: null,
+          offerMode: null,
+          child: _app(
+            session,
+            window,
+            AppSettings(fullScreenDirection: FullScreenDirection.portrait),
+          ),
+        ),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      await tester.tap(findMaterialTooltip('全屏（F）'));
+      await _pumpFrames(tester);
+      expect(window.orientations, [null]);
+      await tester.tap(findMaterialTooltip('播放配置'));
+      await tester.pumpAndSettle();
+      expect(find.text('播放器设置'), findsOneWidget);
+      expect(find.text('本次全屏方向'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('unfolding during fullscreen releases the phone direction lock', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 3;
@@ -6936,22 +7667,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.display.resetSize);
     addTearDown(tester.view.resetPhysicalSize);
-    final orientations = <Object?>[];
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        if (call.method == 'SystemChrome.setPreferredOrientations') {
-          orientations.add(call.arguments);
-        }
-        return null;
-      },
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
+    final orientations = _recordOrientationRequests(tester);
     final engine = _FakeEngine();
     final session = _session(engine);
     final window = _MobileWindowService();
@@ -6971,13 +7687,13 @@ void main() {
     expect(orientations, [
       ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
     ]);
-    // Exactly 600 dp is a large display. Fullscreen still belongs to the video;
-    // only exiting restores the unrestricted large-display browsing policy.
+    // Exactly 600 dp is a large display. Keep fullscreen but release the lock.
     tester.view.display.size = const Size(2400, 1800);
     await _pumpFrames(tester);
     expect(window.isFullScreen, isTrue);
     expect(orientations, [
       ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
+      <String>[],
     ]);
     await tester.tap(findMaterialTooltip('退出全屏（Esc）'));
     await _pumpFrames(tester);
@@ -7666,6 +8382,8 @@ void main() {
         'mobile ${live ? 'live' : 'video'} fullscreen follows ${dimensions.width}x${dimensions.height}',
         (tester) async {
           _usePhoneDisplay(tester);
+          tester.view.physicalSize = const Size(800, 400);
+          addTearDown(tester.view.resetPhysicalSize);
           final engine = _FakeEngine();
           final session = _session(engine);
           final window = _FakeWindowService(desktop: false);
@@ -7692,7 +8410,7 @@ void main() {
           expect(window.fullScreen, isTrue);
           expect(
             window.orientations.single,
-            dimensions.width > dimensions.height
+            dimensions.width >= dimensions.height
                 ? FullScreenOrientation.landscape
                 : FullScreenOrientation.portrait,
           );
@@ -8692,6 +9410,50 @@ void main() {
         expect(firstSession.sourceGeneration, generation);
         expect((firstSession.engine as _FakeEngine).activeSurfaces, 0);
         expect((secondSession.engine as _FakeEngine).activeSurfaces, 1);
+
+        // Reorder the hidden player, then the visible one. Neither move
+        // should be interpreted as a visit, even with concurrent playback.
+        final route = router.routeInformationProvider.value.uri;
+        final engines = sessions.map((s) => s.engine as _FakeEngine).toList();
+        final counts = [for (final e in engines) (e.opens, e.pauses, e.seeks)];
+        final secondGeneration = secondSession.sourceGeneration;
+        if (concurrent) {
+          await firstSession.toggleMute(tabOnly: true);
+          await _pumpFrames(tester);
+        }
+        for (final id in [1, 2]) {
+          final tab = find.byKey(ValueKey('workspace-tab-tab-$id'));
+          final label = find.descendant(of: tab, matching: find.byType(Text));
+          final start = tester.getCenter(tab);
+          final drag = await tester.startGesture(
+            tester.getCenter(label),
+            kind: PointerDeviceKind.mouse,
+          );
+          await drag.moveBy(const Offset(140, 0));
+          await _pumpFrames(tester);
+          expect(manager.selectedSession, same(secondSession));
+          await drag.up();
+          await tester.pump(const Duration(milliseconds: 300));
+          await _pumpFrames(tester);
+          expect(tester.getCenter(tab).dx, greaterThan(start.dx));
+          expect(router.routeInformationProvider.value.uri, route);
+          expect(manager.selectedSession, same(secondSession));
+          expect(manager.sessionFor('tab-1'), same(firstSession));
+          expect(manager.sessionFor('tab-2'), same(secondSession));
+          expect(firstSession.sourceGeneration, generation);
+          expect(secondSession.sourceGeneration, secondGeneration);
+          expect(engines.first.activeSurfaces, 0);
+          expect(engines.last.activeSurfaces, 1);
+          expect([
+            for (final e in engines) (e.opens, e.pauses, e.seeks),
+          ], counts);
+          if (concurrent) expect(unmuteButton, findsOneWidget);
+        }
+        if (concurrent) {
+          await tester.tap(unmuteButton, kind: PointerDeviceKind.mouse);
+          await _pumpFrames(tester);
+          expect(firstSession.snapshots.value.volume, 37);
+        }
         // The click hands off the surface and playback before the double-click
         // window expires. Switching back quickly must not close either tab.
         for (final (id, target, other) in [
@@ -9177,11 +9939,12 @@ void main() {
       await session.pause();
       await session.seek(const Duration(seconds: 45));
       final generation = engine.currentSnapshot.generation;
-      final slider = find.byKey(const ValueKey('player-volume-slider'));
+      final slider = find.byKey(
+        ValueKey(compact ? 'player-more-volume' : 'player-volume-slider'),
+      );
       final menu = findMaterialTooltip(compact ? '更多播放选项' : '音量');
 
       for (final fullscreen in [false, true]) {
-        if (compact && !fullscreen) continue;
         if (fullscreen) {
           await tester.tap(findMaterialTooltip('全屏（F）'));
           await _pumpFrames(tester);
@@ -9193,6 +9956,8 @@ void main() {
         await tester.tap(menu);
         await tester.pumpAndSettle();
         expect(slider, findsOneWidget);
+        await tester.ensureVisible(slider);
+        await tester.pumpAndSettle();
         expect(tester.widget<Slider>(slider).divisions, isNull);
         final rect = tester.getRect(slider);
         final gesture = await tester.startGesture(rect.center);
@@ -9229,6 +9994,8 @@ void main() {
         await tester.tap(menu);
         await tester.pumpAndSettle();
         expect(tester.widget<Slider>(slider).value, 0);
+        await tester.ensureVisible(slider);
+        await tester.pumpAndSettle();
         final reopenedRect = tester.getRect(slider);
         await tester.tapAt(
           Offset(reopenedRect.right - 1, reopenedRect.center.dy),
@@ -10268,10 +11035,6 @@ void main() {
           find.byKey(const ValueKey('small-window-control-row')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const ValueKey('compact-playback-actions')),
-          findsNothing,
-        );
         expect(field, findsNothing);
         expect(
           tester.getSize(find.byKey(const ValueKey('player-controls'))).height,
@@ -10464,7 +11227,7 @@ void main() {
             await _pumpFrames(tester);
           }
           final next = find.byKey(const ValueKey('player-next-episode'));
-          final bar = find.byKey(const ValueKey('compact-control-row'));
+          final bar = find.byKey(const ValueKey('small-window-control-row'));
           void expectTransportInBar() {
             final pause = findMaterialTooltip('暂停（空格）');
             expect(pause.hitTestable(), findsOneWidget);
@@ -10686,36 +11449,26 @@ void main() {
           await _pumpFrames(tester);
         }
         await session.pause();
-        if (fullscreen) {
-          await tester.tap(findMaterialTooltip('更多播放选项'));
-          await tester.pumpAndSettle();
-          expect(find.text('清晰度 720P'), findsOneWidget);
-          expect(find.text('清晰度 1080P'), findsOneWidget);
-          expect(find.text('播放速度 3.0x'), findsNothing);
-        } else {
-          expect(findMaterialTooltip('更多播放选项'), findsOneWidget);
-          await tester.tap(findMaterialTooltip('更多播放选项'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.widgetWithText(ExpansionTile, '清晰度'));
-          await tester.pumpAndSettle();
-          expect(find.widgetWithText(ListTile, '清晰度 720P'), findsOneWidget);
-          expect(find.widgetWithText(ListTile, '清晰度 1080P'), findsOneWidget);
-        }
-        await tester.tapAt(const Offset(1, 1));
+        final more = findMaterialTooltip('更多播放选项');
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('player-control-title-layer')),
+            matching: more.hitTestable(),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(more);
         await tester.pumpAndSettle();
-        if (fullscreen) {
-          await tester.ensureVisible(findMaterialTooltip('播放速度'));
-          await tester.pumpAndSettle();
-          await tester.tap(findMaterialTooltip('播放速度'));
-        } else {
-          await tester.tap(findMaterialTooltip('更多播放选项'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.widgetWithText(ExpansionTile, '播放速度'));
-        }
+        await tester.tap(find.widgetWithText(ExpansionTile, '清晰度'));
         await tester.pumpAndSettle();
-        final rate = fullscreen
-            ? find.widgetWithText(PopupMenuItem<double>, '3.0x')
-            : find.widgetWithText(ListTile, '3.0x');
+        expect(find.widgetWithText(ListTile, '清晰度 720P'), findsOneWidget);
+        expect(find.widgetWithText(ListTile, '清晰度 1080P'), findsOneWidget);
+        final speeds = find.widgetWithText(ExpansionTile, '播放速度');
+        await tester.ensureVisible(speeds);
+        await tester.pumpAndSettle();
+        await tester.tap(speeds);
+        await tester.pumpAndSettle();
+        final rate = find.widgetWithText(ListTile, '3.0x');
         await tester.ensureVisible(rate);
         await tester.tap(rate);
         await tester.pumpAndSettle();
@@ -10830,7 +11583,6 @@ void main() {
             await tester.tap(findMaterialTooltip('全屏（F）'));
             await _pumpFrames(tester);
           }
-          final useCompactMenu = compact && fullscreen;
           Future<void> openMenu() async {
             final mouse = await tester.createGesture(
               kind: PointerDeviceKind.mouse,
@@ -10840,7 +11592,7 @@ void main() {
             await tester.tap(
               findMaterialTooltip(compact ? '更多播放选项' : '直播清晰度与线路'),
             );
-            if (compact && !fullscreen) {
+            if (compact) {
               await tester.pumpAndSettle();
               final stream = find.widgetWithText(ListTile, '直播流与线路');
               await tester.ensureVisible(stream);
@@ -10854,50 +11606,31 @@ void main() {
           }
 
           await openMenu();
-          if (!useCompactMenu) {
-            expect(find.text('直播线路 主线'), findsOneWidget);
-            expect(find.text('直播线路 备线2'), findsOneWidget);
-            final line = find.widgetWithText(ListTile, '直播线路 备线1');
-            await tester.ensureVisible(line);
-            await tester.tap(line);
-            expect(engine.opens, 1);
-            await tester.tap(find.text('应用'));
-          } else {
-            final line = find.widgetWithText(
-              CheckedPopupMenuItem<VoidCallback>,
-              '直播线路 备线1',
-            );
-            await tester.ensureVisible(line);
-            await tester.tap(line);
-          }
+          expect(find.text('直播线路 主线'), findsOneWidget);
+          expect(find.text('直播线路 备线2'), findsOneWidget);
+          final line = find.widgetWithText(ListTile, '直播线路 备线1');
+          await tester.ensureVisible(line);
+          await tester.tap(line);
+          expect(engine.opens, 1);
+          await tester.tap(find.text('应用'));
           await tester.pumpAndSettle();
           expect(session.liveLine, 1);
           expect(engine.opens, 2);
           expect(engine.currentSnapshot.desiredPlaying, isFalse);
           expect(engine.currentSnapshot.volume, 32);
           await openMenu();
-          final quality = useCompactMenu
-              ? find.widgetWithText(
-                  CheckedPopupMenuItem<VoidCallback>,
-                  '清晰度 720P 超清',
-                )
-              : find.text('720P 超清');
+          final quality = find.text('720P 超清');
           await tester.ensureVisible(quality);
           await tester.tap(quality);
-          if (!useCompactMenu) await tester.tap(find.text('应用'));
+          await tester.tap(find.text('应用'));
           await tester.pumpAndSettle();
           expect(session.media?.quality, 250);
           expect(session.liveLine, 1);
           await openMenu();
-          final auto = useCompactMenu
-              ? find.widgetWithText(
-                  CheckedPopupMenuItem<VoidCallback>,
-                  '清晰度 自动',
-                )
-              : find.text('自动');
+          final auto = find.text('自动');
           await tester.ensureVisible(auto);
           await tester.tap(auto);
-          if (!useCompactMenu) await tester.tap(find.text('应用'));
+          await tester.tap(find.text('应用'));
           await tester.pumpAndSettle();
           expect(session.requestedQuality, 0);
           expect(session.liveLine, 1);
@@ -10931,12 +11664,7 @@ void main() {
       addTearDown(session.close);
       final captureKey = GlobalKey();
       if (Platform.environment['BILI_CAPTURE_LIVE_PICKER'] == 'true') {
-        await (FontLoader('HarmonyOS Sans')..addFont(
-              rootBundle.load(
-                'assets/fonts/harmonyos_sans/HarmonyOS_Sans_SC_Regular.ttf',
-              ),
-            ))
-            .load();
+        await loadDouyinSansTestFont();
       }
       await tester.pumpWidget(
         RepaintBoundary(
@@ -11047,13 +11775,12 @@ void main() {
 
   for (final compact in [false, true]) {
     for (final fullscreen in [false, true]) {
-      if (compact && !fullscreen) continue;
       for (final menu in ['quality', 'rate', 'subtitle', 'voice']) {
         testWidgets(
           'dynamic $menu menu applies after idle compact=$compact fullscreen=$fullscreen',
           (tester) async {
             tester.view.devicePixelRatio = 1;
-            tester.view.physicalSize = Size(compact ? 500 : 1400, 900);
+            tester.view.physicalSize = Size(compact ? 320 : 1400, 900);
             addTearDown(tester.view.resetPhysicalSize);
             addTearDown(tester.view.resetDevicePixelRatio);
             final engine = _FakeEngine();
@@ -11078,17 +11805,23 @@ void main() {
             );
             await mouse.addPointer(location: _surfacePoint(tester));
             await tester.pump();
-            final tooltip = compact && menu != 'rate'
-                ? '更多播放选项'
-                : switch (menu) {
-                    'quality' => '清晰度',
-                    'rate' => '播放速度',
-                    'subtitle' => '字幕',
-                    _ => '语音翻译',
-                  };
-            await tester.ensureVisible(findMaterialTooltip(tooltip));
+            final title = switch (menu) {
+              'quality' => '清晰度',
+              'rate' => '播放速度',
+              'subtitle' => '字幕',
+              _ => '语音翻译',
+            };
+            final trigger = findMaterialTooltip(compact ? '更多播放选项' : title);
+            await tester.ensureVisible(trigger);
             await tester.pumpAndSettle();
-            await tester.tap(findMaterialTooltip(tooltip));
+            await tester.tap(trigger);
+            if (compact) {
+              await tester.pumpAndSettle();
+              final section = find.widgetWithText(ExpansionTile, title);
+              await tester.ensureVisible(section);
+              await tester.pumpAndSettle();
+              await tester.tap(section);
+            }
             await tester.pump(const Duration(milliseconds: 300));
             await mouse.moveTo(const Offset(-10, -10));
             await tester.pump(const Duration(seconds: 6));
@@ -11103,7 +11836,8 @@ void main() {
                 .ancestor(
                   of: find.text(label),
                   matching: find.byWidgetPredicate(
-                    (widget) => widget is PopupMenuEntry,
+                    (widget) =>
+                        compact ? widget is ListTile : widget is PopupMenuEntry,
                   ),
                 )
                 .last;
@@ -12815,11 +13549,6 @@ void main() {
               for (final region in [
                 controls,
                 find.byKey(const ValueKey('player-control-title-layer')),
-                if (find
-                    .byKey(const ValueKey('compact-playback-actions'))
-                    .evaluate()
-                    .isNotEmpty)
-                  find.byKey(const ValueKey('compact-playback-actions')),
                 controls,
               ]) {
                 await mouse.moveTo(tester.getCenter(region));
@@ -12974,7 +13703,7 @@ void main() {
             }
             if (compact) {
               expect(
-                find.byKey(const ValueKey('compact-control-row')),
+                find.byKey(const ValueKey('small-window-control-row')),
                 findsOneWidget,
               );
               await tester.tap(findMaterialTooltip('发送弹幕'));
@@ -13313,6 +14042,9 @@ void main() {
           }
           final pause = findMaterialTooltip('暂停（空格）').hitTestable();
           final reload = findMaterialTooltip('重新加载直播').hitTestable();
+          final bar = find.byKey(const ValueKey('player-controls'));
+          expect(find.descendant(of: bar, matching: pause), findsOneWidget);
+          expect(find.descendant(of: bar, matching: reload), findsOneWidget);
           final pauseRect = tester.getRect(pause);
           final reloadRect = tester.getRect(reload);
           expect(reloadRect.center.dy, pauseRect.center.dy);
@@ -13391,6 +14123,61 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await _pumpFrames(tester);
   });
+  for (final (target, hint, scale)
+      in <(ContentPlaybackTarget?, String?, double)>[
+        (null, '切换视频编码或视频输出方式', 1),
+        (null, '切换视频编码或视频输出方式', 2),
+        (const OfflinePlaybackTarget('local-task'), '切换视频输出方式', 1),
+        (const LivePlaybackTarget('12'), null, 1),
+      ]) {
+    testWidgets(
+      'compact video playback error guidance for ${target?.key ?? "video"} at $scale',
+      (tester) async {
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        addTearDown(session.close);
+        await tester.pumpWidget(
+          _app(
+            session,
+            _FakeWindowService(desktop: false),
+            const AppSettings.defaults(),
+            width: 320,
+            textScale: scale,
+            target: target,
+          ),
+        );
+        await _pumpFrames(tester);
+        engine._failures.add(
+          PlayerFailure(
+            PlayerFailureKind.nativePlayback,
+            '音视频播放失败，请重新加载或切换线路',
+            engine.currentSnapshot.generation,
+          ),
+        );
+        await _pumpFrames(tester);
+        expect(findMaterialTooltip('播放错误选项').hitTestable(), findsOneWidget);
+        if (hint == null) {
+          expect(find.textContaining('画质与声音'), findsNothing);
+        } else {
+          final guidance = find.text('可在「设置 → 画质与声音」$hint');
+          expect(guidance, findsOneWidget);
+          expect(
+            tester.getBottomLeft(guidance).dy,
+            lessThanOrEqualTo(
+              tester
+                  .getTopLeft(find.byKey(const ValueKey('player-controls')))
+                  .dy,
+            ),
+          );
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
   testWidgets(
     'failed playback reloads from its overflow menu and keeps pause',
     (tester) async {
@@ -13421,6 +14208,8 @@ void main() {
       );
       await _pumpFrames(tester);
       expect(find.byKey(const ValueKey('player-controls')), findsOneWidget);
+      expect(find.text('测试播放错误'), findsOneWidget);
+      expect(find.textContaining('切换视频编码或视频输出方式'), findsOneWidget);
       expect(findMaterialTooltip('音量').hitTestable(), findsOneWidget);
       expect(find.byKey(const ValueKey('player-back')), findsNothing);
       expect(find.byKey(const ValueKey('player-home')), findsNothing);
@@ -13431,6 +14220,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('重新加载'));
       await _pumpFrames(tester);
+      expect(find.textContaining('切换视频编码或视频输出方式'), findsNothing);
       expect(engine.opens, 2);
       expect(engine.currentSnapshot.position, const Duration(seconds: 12));
       expect(engine.currentSnapshot.phase, isNot(PlaybackPhase.playing));
@@ -13586,6 +14376,8 @@ void main() {
     await tester.tap(findMaterialTooltip('更多播放选项'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
+    await tester.ensureVisible(find.text('播放配置'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('播放配置'));
     await _pumpFrames(tester);
     expect(find.text('播放器设置'), findsOneWidget);
@@ -13985,6 +14777,7 @@ void main() {
           interrupt();
           await tester.pump();
           expectLoading();
+          expect(find.textContaining('切换视频编码或视频输出方式'), findsNothing);
           await tester.pump(const Duration(milliseconds: 2999));
           expect(engine.opens, 1);
           engine.nextPlay = playing;
@@ -14007,6 +14800,7 @@ void main() {
           interrupt(PlayerFailureKind.nativePlayback);
           await tester.pump();
           expect(session.error, 'fixture stream interrupted');
+          expect(find.textContaining('切换视频编码或视频输出方式'), findsOneWidget);
           expect(message, findsNothing);
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());
@@ -14343,6 +15137,21 @@ Future<void> _reportStatusBarHeight(WidgetTester tester, double pixels) async {
   await _pumpFrames(tester);
 }
 
+List<Object?> _recordOrientationRequests(WidgetTester tester) {
+  final orientations = <Object?>[];
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'SystemChrome.setPreferredOrientations') {
+      orientations.add(call.arguments);
+    }
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+  return orientations;
+}
+
 Future<void> _sendMultiWindowMode(WidgetTester tester, bool active) async {
   const channel = MethodChannel('bilisail/mobile_window');
   await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -14475,6 +15284,7 @@ Widget _app(
   PlaybackSession session,
   WindowService window,
   AppSettings settings, {
+  DanmakuInteractionRepository? interactions,
   PlayerScreenshot? screenshot,
   double textScale = 1,
   double width = 800,
@@ -14498,6 +15308,8 @@ Widget _app(
   ContentLink link = const ContentLink(),
 }) => ProviderScope(
   overrides: [
+    if (interactions != null)
+      danmakuInteractionRepositoryProvider.overrideWithValue(interactions),
     playbackSessionProvider.overrideWithValue(session),
     settingsRepositoryProvider.overrideWithValue(
       settingsRepository ?? _Settings(),
@@ -15012,6 +15824,7 @@ final class _FakeSurfaceState extends State<_FakeSurface> {
 final class _FakePlaybackRepository implements PlaybackRepository {
   _FakePlaybackRepository([this.gate]);
 
+  List<TimedComment> danmaku = const [];
   final Completer<void>? gate;
   Completer<void>? nextResolve;
 
@@ -15049,7 +15862,7 @@ final class _FakePlaybackRepository implements PlaybackRepository {
     String cid,
     int segment, {
     required RequestCancellation cancellation,
-  }) async => [];
+  }) async => danmaku;
 
   @override
   Future<List<SubtitleTrack>> subtitles(

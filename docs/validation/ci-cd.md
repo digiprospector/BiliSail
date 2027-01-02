@@ -2,7 +2,7 @@
 
 2026-11-12：已移除 fvp／MDK，当前仅使用 media_kit。历史文档中的双后端实现、SDK、命令及测试记录保留当时事实，不再作为现行入口；清理与设置兼容见[移除记录](fvp-removal-2026-11-12.md)。
 
-2026-12-12 更新。配置覆盖 Android ARM64／ARMv7、Windows x64／ARM64、macOS arm64／Intel x64、iOS arm64 和 Linux x64。iOS／Linux 的远端构建进展与设备未验项详见[接入记录](ios-linux.md)，Intel macOS 的新增配置与验证边界见下文。本地验证结果与远端、设备未测项分别记录。此流程交付预览构建，不表示各平台验收或 M5 正式发行完成。
+2026-12-27 更新。配置覆盖 Android ARM64／ARMv7、Windows x64／ARM64、macOS arm64／Intel x64、iOS arm64 和 Linux x64。iOS／Linux 的远端构建进展与设备未验项详见[接入记录](ios-linux.md)，Intel macOS 的新增配置与验证边界见下文。本地验证结果与远端、设备未测项分别记录。此流程交付预览构建，不表示各平台验收或 M5 正式发行完成。
 
 ## 入口与分工
 
@@ -14,7 +14,7 @@
 | 任务 | Runner | 产物与边界 |
 | --- | --- | --- |
 | 版本解析、静态检查、根测试分片与包测试 | `ubuntu-24.04` | 无需真实账号；独立 mux 任务覆盖封装原生测试，不自动运行在线或原生播放集成测试 |
-| Android | `ubuntu-24.04`，Temurin JDK 17 | ARM64 和 ARMv7 分别生成单架构 APK，共用紧凑版本码。正常构建复用固定 keystore，PR 使用临时预览签名。详见[双架构验证记录](../android-tv/w10-distribution.md) |
+| Android | `ubuntu-24.04`，Temurin JDK 17 | ARM64 和 ARMv7 分别生成单架构 APK，共用紧凑版本码。正常构建复用固定 keystore，PR 使用临时预览签名。播放库由 [media_kit Native Assets](../dolby-atmos-playback.md) 下载，下载封装库仍由项目单独准备。详见[双架构验证记录](../android-tv/w10-distribution.md) |
 | Windows x64 | `windows-2022`，Visual Studio C++ / Windows SDK / .NET 8 / WiX 6.0.2 | 同时提供 x64 MSIX、MSI 和 EXE 安装包；全部包含完整原生 DLL/data 及 VC++ runtime |
 | Windows ARM64 | `windows-11-arm`，Visual Studio ARM64 / Windows SDK / WiX 6.0.2 | ARM64 MSIX、MSI 和 EXE，独立 mux／媒体 SDK／VC++ runtime；打包前检查全部 EXE／DLL 的 PE 架构 |
 | macOS | `macos-15`，Apple Silicon / Xcode 26.2 | arm64 DMG；先验证签名／最终权限、同一 Release 应用首帧和跨进程 Keychain 读写删除，再由 `hdiutil` 打包校验；仅 ad-hoc 签名，未 notarize |
@@ -29,7 +29,9 @@ Flutter 使用 stable channel。所有构建从[项目 SDK 固定值](../../.flu
 
 iOS 使用 27.1 SDK，让系统在 iPhone Duo 展开时提供完整内屏窗口。CI 从最终 IPA 读取 `DTSDKName` 和 `MinimumOSVersion`，检查打包使用的 SDK 和 iOS 15.0 部署下限。[GitHub runner 镜像清单](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md) · [Apple 适配说明](https://developer.apple.com/iphone-duo/prepare/)
 
-[依赖恢复组合 Action](../../.github/actions/restore-flutter/action.yml) 分别恢复 SDK 和 Pub 缓存。Linux x64 与 macOS ARM64 可保存 SDK，键包含系统、宿主架构和 Flutter 提交。Intel macOS 目标使用 ARM64 宿主。Windows 两种架构按需安装 SDK 并验证 Dart PE 架构。Pub 缓存按系统、实际宿主 ABI、Flutter 提交及五份锁文件哈希区分。
+[依赖恢复组合 Action](../../.github/actions/restore-flutter/action.yml) 分别恢复 SDK 和 Pub 缓存。Linux x64、macOS ARM64、Windows x64 和 Windows ARM64 可保存 SDK，键包含系统、宿主架构和 Flutter 提交。Intel macOS 目标使用 ARM64 宿主。Windows 两个目标都验证 Dart PE 架构。新缓存键附加 `-engine-v1`，首次可复用同版本同架构的旧 SDK，执行 `flutter precache --windows` 成功后再保存。预热失败时保留正常构建下载路径。Pub 缓存按系统、实际宿主 ABI、Flutter 提交及五份锁文件哈希区分。
+
+Windows 两个架构均在 [Flutter 构建期间](../../tool/windows-build.ps1) 用独立进程准备 WiX、原生安装器辅助 DLL 和界面资源。两个进程均不继承 MSIX 签名凭据。CI 默认用 `CMAKE_BUILD_PARALLEL_LEVEL=2` 调度 MSBuild 工程，保留项目内的 MSVC `/MP` 限制。Flutter 与安装器准备的阶段耗时有重叠，不能直接相加。二者成功后按原顺序打包、签名并检查 MSIX、MSI、EXE。[MSI 模板](../../windows/packaging/Installer.wxs) 保持 `high` 压缩，按 32 MiB 划分内嵌 CAB，由 WiX 四线程压缩。成品反编译检查包含多个 CAB 且无需外置介质。
 
 Linux SDK 与完整 Pub 的唯一写入者是 lint；Pub 只在根应用与四包依赖解析、分析成功后保存，mux／根测试／包测试／Android 与 Linux 构建仅读取。其他 host ABI 各有一个构建写入者；Apple ARM64 写入者按本次选中目标依次选择 macOS ARM64、macOS x64、iOS，全部目标与缺失目标补建均只有一个。构建在正确 host ABI 下严格解析依赖后输出 `pub-resolved=true`，缓存未精确命中且该标志存在时，后续原生编译／打包成功或失败都能保存完整快照，取消时跳过。源码清洁状态仍在 Pub 前记录。自动写入、清理只允许默认分支的 push／手动运行，分支与 PR 仅读取；MSYS2 上游 Action 不提供只读缓存模式，因此非默认分支关闭其缓存。Gradle 独立恢复／受控保存，依赖键覆盖 Android 脚本、properties、Wrapper、全部 Pub 锁文件与 SDK 版本；Wrapper 按自身配置单独缓存，不随 Pub 更新复制，使用固定版本的 `-bin.zip` 和官方 SHA-256。
 
@@ -55,6 +57,15 @@ macOS 原生插件按根 `pubspec.yaml` 的项目级开关统一使用 CocoaPods
 
 Dart 3.13.5 内置的 [Pub 源码](https://github.com/dart-lang/pub/blob/ec276d10a7fa0f6c6ec005340fb9ad29f3b012d0/lib/src/source/hosted.dart#L40) 会将官方旧域名 `https://pub.dartlang.org` 规范化为 `https://pub.dev`，再用于 hosted 来源身份比较；两者的文本差异不等于来源冲突。`pub.flutter-io.cn` 是另一来源，不能依赖这种官方别名规范化消除镜像冲突。验证以固定 Flutter 3.47.6 的实际解析、内容哈希与 `--enforce-lockfile` 为准。
 
+## 2027-01-01 CI 并行构建与按文件分片
+
+[CI #770](https://github.com/CKopoer/BiliSail/actions/runs/53083950064) 耗时 13 分 38 秒。八个平台到第 3 分钟才开始构建。Flutter 原生分片在套件内拆分用例，465 个根测试文件中有 380 个在四份分片中均有用例执行。
+
+- `prepare` 完成后，八个构建目标与各项检查同时启动。检查失败时已启动的构建仍可能产生产物。[Release 复用](../../tool/release-ci-reuse.cjs) 仍要求 `Analyze and test` 和对应目标均成功。Linux 构建与原生回归冷启动时可能各编译一次 mux，仅原生回归验证成功后写入 Linux mux 缓存。
+- [根测试分片](../../tool/root-test-shards.ps1) 递归扫描 `test/` 下的 `*_test.dart`，按字节数降序、同大小按相对路径排序。依次放入累计字节数最少的分片，平局优先编号小的分片。每个 runner 验证各组均非空、无重复、无遗漏，再一次性将本组文件传给 `flutter test --no-pub`。四个 runner 使用同一 Linux 检出环境，换行符不同会影响本地分组。未指定分片时保留原有全量测试入口。
+- Windows ARM64 复用固定 Flutter 提交的 SDK 快照，沿用默认分支写入、容量预算和架构校验。评估效果时分别记录首次保存、命中后的恢复及初始化耗时。
+- Linux 在 AppDir 验证完成后[并行生成三个格式](../../tool/linux-package-formats.sh)。各任务只读共享输入，独立处理自己的副本。等待三个任务退出后汇总日志，任一失败都会阻止后续发布。保留 DEB 解包和 Flatpak 安装后的 Runtime 依赖验证。
+
 ## Flutter 3.50.2 stable（2026-12-06）
 
 项目固定 Flutter stable 提交 `7ba05ddf9b7af365a5d690bd7c42718d74a17a75`，随 SDK 使用 Dart 3.14.2。发布标签指定的引擎 `243fd893673d44defeb76ee3f6d310a5f386b419` 同时包含以下两个回移提交。[Flutter 3.50.2 更新记录](https://github.com/flutter/flutter/blob/3.50.2/CHANGELOG.md#3502)
@@ -63,6 +74,28 @@ Dart 3.13.5 内置的 [Pub 源码](https://github.com/dart-lang/pub/blob/ec276d1
 - Linux 的 `87209c93024` 在可能等待 GTK 提交的 EGL 呈帧前释放帧互斥锁，并添加 `ResizeWhilePresentIsBlocked` 回归用例，覆盖调整大小时光栅线程正阻塞于呈帧的情况。[Flutter #197353](https://github.com/flutter/flutter/pull/197353) 的发布说明列出相关的子表面死锁，此前跟踪重复调整窗口大小的 [Flutter #196663](https://github.com/flutter/flutter/issues/196663) 仍开放。[BiliSail #214](https://github.com/CKopoer/BiliSail/issues/214) 的报告者使用 3.50.2 重编译 BiliSail 后，连续调整六次窗口未再卡死。
 
 Windows x64 本地验证确认 SDK 频道、提交和 Dart 版本。格式、静态分析、打包脚本检查以及五份锁文件的严格和普通解析一致性检查均通过。Flutter SDK 将四份锁文件的传递测试依赖 `test_api` 固定到 0.7.14。全量检查按要求在根应用测试阶段停止，两个原生故障场景的本机复验仍待进行。
+
+## 2026-12-30：Windows 视频 SDK 独立构建与 mux 缓存
+
+[CI #760](https://github.com/CKopoer/BiliSail/actions/runs/52758402604) 用时 24 分 58 秒。原先全部平台等待两种 Windows 视频 SDK 编译，最后一个前置检查完成后又等了 6 分 1 秒。另一个独立开销来自下载封装库。[ARM64 日志](https://github.com/CKopoer/BiliSail/actions/runs/52758402604/job/163297834440)中安装 MSYS2 用了 61 秒，准备 mux 用了 234.7 秒。工具链与锁定版本不一致，旧逻辑允许继续打包并拒绝保存该快照，导致下一次重新编译。
+
+- [独立仓库](https://github.com/CKopoer/bilisail-mpv-windows)按版本构建并发布 x64 和 ARM64 SDK、摘要与源码。客户端构建只依赖准备、静态检查、包测试和原生 mux 回归。根测试继续并行并纳入 `Analyze and test`。仅 Windows 任务在打包前[下载](../../tool/prepare-windows-layered-sdk.ps1)本架构的 SDK，按[本地固定的 SHA-256](../../windows/native/layered/sdk.json)校验。下载或校验失败终止对应任务。[CMake](../../windows/native/install-layered-sdk.cmake)继续复核归档、镜像、源码提交和补丁。
+- 更新处理器接口或补丁时，先在独立仓库构建新版本，核对两个 ZIP、源码和 SHA256SUMS，再同步客户端的 `processor.h`、`processor.patch` 和清单。更换镜像、配方、mpv 或 FFmpeg 时同步审核 CMake 校验值及[第三方说明](../../THIRD_PARTY_NOTICES.md)。本地默认播放库和显式指定 SDK 的入口保持不变。
+- [Windows mux 清单](../../tool/windows-mux-toolchains.json)按两种架构实际安装的工具链更新。冷构建比对全部锁定包，版本不符时列出差异，在任务摘要提示未生成可复用快照。校验成功后沿用默认分支缓存写入策略。下次命中还需校验文件、来源标识和 DLL 架构，通过后跳过 MSYS2 与编译，仍校验并提供 FFmpeg 源码归档。
+
+[首次独立构建](https://github.com/CKopoer/bilisail-mpv-windows/actions/runs/52772817269)从 `6924f177` 发布 [v1.0.0](https://github.com/CKopoer/bilisail-mpv-windows/releases/tag/v1.0.0)，耗时 6 分 29 秒。两份 ZIP 的 SHA-256 与构建日志、发布附件摘要一致。更新 SDK 时才需运行该工作流。
+
+## 2026-12-27：Android 双架构缓存与网络重试
+
+[CI #738 的 ARMv7 构建](https://github.com/CKopoer/BiliSail/actions/runs/52070953165/job/161006541634) 命中 [#731 的 ARM64 任务](https://github.com/CKopoer/BiliSail/actions/runs/52048163394/job/160933592856) 保存的 Gradle 缓存，仍向 Maven Central 查询 `io.flutter:armeabi_v7a_release`。六次构建尝试均收到 HTTP 429。同轮 ARM64 正常。日志无法确定限流涉及的出口 IP。
+
+- [Android 仓库配置](../../android/build.gradle.kts) 在 Google Maven 和 Maven Central 排除 `io.flutter`，由 Flutter 插件配置的引擎仓库解析。其他依赖仍可能遇到限流，保留 Android 30 秒、60 秒退避。
+- [CI](../../.github/workflows/ci.yml) 仍只保存一份 Gradle 依赖缓存。默认分支的写入任务构建成功且缓存未命中时，调用 [warmFlutterReleaseEngines](../../android/app/build.gradle.kts)，按 Flutter 声明的版本单独解析两种 ARM 引擎。无需编译另一份 APK。预热失败跳过此次依赖缓存保存，已通过校验的构建继续交付。Gradle 脚本参与缓存键计算，首次运行会生成新键。
+- [CocoaPods DNS 失败](https://github.com/CKopoer/BiliSail/actions/runs/49008900693/job/150744078542) 的 `Couldn't resolve host name` 纳入[下载重试](../../tool/build-dependency-command.ps1)。[上传失败](https://github.com/CKopoer/BiliSail/actions/runs/49064082841/job/150923008978) 由[组合 Action](../../.github/actions/upload-artifact/action.yml) 等待 15 秒后重试一次，取消后不再重试。二次失败仍报错。Release 使用成功上传的汇总 ZIP 的 ID 和 SHA-256 校验下载内容。重试范围不含签名和草稿创建。
+
+本地使用 Gradle 9.3.1 离线解析两个真实引擎 JAR，分别检查单架构 Release 依赖图，各自仅选中目标引擎。另用本地模拟仓库从空缓存预热，仅 Flutter 仓库收到请求，复制依赖缓存到新目录后两个模拟 JAR 均可离线解析。19 项下载重试、314 项构建计划、101 项 CI 与 Release 回归、actionlint 1.7.12 和 `tool/check.ps1 -SkipPub` 通过，Dart／Flutter 共 9,198 项通过、48 项按环境条件跳过。未构建 APK 或触发远端工作流。
+
+若临时故障持续到重试耗尽，确认日志后可在 Actions 选择 **Re-run failed jobs**。远端验收时核对首次写入的两个 JAR、后续两架构的缓存命中、实际上传和汇总包校验。
 
 ## 2026-12-03：Android Gradle 依赖下载限流
 
@@ -302,9 +335,35 @@ Windows ARM64 使用 `windows-11-arm` runner。Flutter stable 从源码签出后
 
 2026-10-31 附件筛选验证：`node --test tool/test-release-ci-reuse.cjs` 的 54 项测试通过，新增回归直接执行工作流的 PowerShell 草稿步骤并模拟 `gh`，核对六个目标的完整附件集合及原始 Actions 文件保留。Release／CI 工作流通过 actionlint，本文件 38 条本地链接和 `git diff --check` 通过。`tool/check.ps1 -SkipPub` 的打包边界、格式、静态分析及 4645 项离线测试通过；13 项 Windows symlink 用例因权限跳过，10 项 mux 原生用例因未配置 `BILI_MUX_LIBRARY` 跳过，不计作原生覆盖。日志保存在 `build/release-asset-selection-check.log`；本轮未运行远端 Release 或创建实际草稿。
 
+### 项目主页与 iOS 软件源
+
+[项目主页](https://ckopoer.github.io/BiliSail/)、[站点地图](https://ckopoer.github.io/BiliSail/sitemap.xml)和 [apps.json](https://ckopoer.github.io/BiliSail/apps.json) 由同一份 GitHub Pages 产物发布。仓库的 Pages 来源选择 GitHub Actions，`github-pages` 环境只允许 `master` 部署。[部署工作流](../../.github/workflows/pages.yml) 支持主页相关文件推送到 `master`、Release 变更和在 `master` 上手动运行。构建与部署权限分开，安装包始终下载自 GitHub Release。
+
+[Pages #8](https://github.com/CKopoer/BiliSail/actions/runs/52702753258/job/163106080396) 构建成功，部署在启动前被环境规则拒绝。[环境规则](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)检查运行的 `GITHUB_REF`。直接监听 `release` 时该值为发布标签，检出 `master` 不会改变它。遇到这类无步骤日志的失败，可查看任务注释或运行 `gh api repos/CKopoer/BiliSail/check-runs/163106080396/annotations`。
+
+Release 事件统一由[下载链接工作流](../../.github/workflows/readme-downloads.yml)接收。Pages 通过 [`workflow_run`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) 在该工作流结束后从默认分支运行。只处理由 `release` 触发的上游运行，无论 README 更新是否成功，都独立读取最新公开正式版并核验 IPA，不使用上游代码或产物。手动更新 README 不会部署站点。修改上游工作流名称时需同步更新 Pages 的 `workflows` 列表。
+
+站点地图只列出有独立正文的规范网址。当前各平台共用主页，下载区锚点和 iOS 软件源不单独列入。主页的 `SoftwareApplication` 结构化数据使用同一正式版的完整版本号和实际安装包地址，不把证书列为应用下载。
+
+如需在 Google Search Console 或 Bing Webmaster Tools 验证网站，请添加网址前缀 `https://ckopoer.github.io/BiliSail/`，选择 HTML 标记验证。在[仓库 Actions 变量](https://github.com/CKopoer/BiliSail/settings/variables/actions)中将对应标记的 `content` 值保存为 `GOOGLE_SITE_VERIFICATION` 或 `BING_SITE_VERIFICATION`。仅填写公开验证值，不填整段标签或登录凭据。手动运行[主页部署](https://github.com/CKopoer/BiliSail/actions/workflows/pages.yml)，上线后返回站长工具完成验证并提交 `https://ckopoer.github.io/BiliSail/sitemap.xml`。保留变量供后续部署使用，未配置时不输出对应标记。
+
+[页面生成器](../../tool/build-pages.cjs) 与 README 共享附件匹配逻辑。页面模板放在 [site](../../site/index.html)。没有对应附件时显示暂未提供，缺少 IPA 时保留订阅地址、返回空的 `apps` 列表并撤下安装链接。若 IPA 已发布，[检查脚本](../../tool/pages-ipa.py) 在读取包内 Info.plist 前验证大小与 SHA-256，再由生成器比对 Bundle ID、版本及构建号。校验失败时部署中止，线上保留上一次成功的站点。当前 IPA 采用临时签名，没有额外签名权限，隐私说明取自包内。新增扩展或改变签名方式时应复核 `appPermissions`。
+
+软件源使用 [AltStore 格式](https://faq.altstore.io/developers/make-a-source)，仅列本次正式版。版本名和构建号分开写入 `version`、`buildVersion`，同时提供 LiveContainer 读取的 `buildNumber`。SideStore 可能不提示仅构建号不同的更新，因此保留直装入口。页面使用 `sidestore://source`、`livecontainer://source` 添加源，使用各自的 `install` 打开新版 IPA。将完整 HTTPS 地址编码为单个 `url` 参数，包括附件 URL 中原已编码的加号。
+
+本地预览需 Node.js、Python 3、curl 和 GitHub CLI。构建时可选用 ImageMagick 生成首屏缩略图，未安装时沿用原图。点击预览始终显示原图。在仓库根目录使用 PowerShell 7 执行以下命令。若本地已有对应的正式 IPA，可把文件路径作为生成命令的第二个参数，仍会校验摘要和长度。
+
+```powershell
+node --test tool/test-readme-downloads.cjs tool/test-pages.cjs
+New-Item -ItemType Directory -Force build | Out-Null
+gh api repos/CKopoer/BiliSail/releases/latest | Set-Content -Encoding utf8 build/pages-release.json
+node tool/build-pages.cjs build/pages-release.json
+python -m http.server 8080 --bind 127.0.0.1 --directory build/pages
+```
+
 ### README 下载链接自动更新
 
-[下载链接工作流](../../.github/workflows/readme-downloads.yml) 在 Release 公开发布、转为正式版、编辑或删除后，以及手动运行时，读取 GitHub `releases/latest` 对应正式版及其附件，按现有 `BiliSail-<version>-<target>.<extension>` 命名匹配安装包。iOS 保留 `-unsigned.ipa`，Windows 同时识别 EXE／MSI／MSIX 和 CER，macOS 分别识别 arm64／x64。Release 文件名和附件不变，也不额外复制安装包。
+[下载链接工作流](../../.github/workflows/readme-downloads.yml) 在 Release 公开发布、转为正式版、编辑、撤回或删除后，以及手动运行时，读取 GitHub `releases/latest` 对应正式版及其附件，按现有 `BiliSail-<version>-<target>.<extension>` 命名匹配安装包。iOS 保留 `-unsigned.ipa`，Windows 同时识别 EXE／MSI／MSIX 和 CER，macOS 分别识别 arm64／x64。Release 文件名和附件不变，也不额外复制安装包。
 
 工作流只更新默认分支 README 中 `release-downloads:start/end` 标记之间的下载版本及表格下载列，保留安装说明和其他内容；无变化时不创建提交。链接直接采用 API 返回的 `browser_download_url`，没有对应附件时标为“暂未提供”，不回退到旧版或生成不存在的下载链接。草稿与预发布不会替换正式版目标。`GITHUB_TOKEN` 创建的 README 提交不再次触发普通 push CI，公开发布由维护者操作；首次使用前需把此工作流和标记提交到默认分支。默认分支若禁止工作流直接写入，任务会失败并保留原 README，不绕过分支规则。
 
@@ -865,3 +924,11 @@ Windows x64／Flutter 3.47.6 的 `tool/check.ps1 -EnforceLockfile` 完整通过�
 新增 [CMake 安装回归](../../tool/test_linux_cmake_install.py)，复用完整的生产 `CMakeLists.txt`，以本地 Flutter／GTK／插件夹具替代外部依赖，覆盖正常配置、插件配置首次失败后重试／再次配置，以及自定义安装前缀跨重试保留。用例在执行安装前先核对缓存中的前缀，防止回归时写入系统目录；随后检查临时目录中的主程序、库和资源。既有 CI 的 `test_linux_*.py` 步骤自动包含这三项测试。
 
 按用户要求，本轮不运行本地回归、完整检查或构建；新增用例尚未执行，修复后的实际 Linux 构建、AppImage／Flatpak 打包及设备验证仍待后续 CI／设备确认。仅检查本次差异与 `git diff --check`，没有推送或重跑远端任务。
+
+## 2026-12-30 Android 播放库预编译与本地打包
+
+[独立构建工作流](https://github.com/CKopoer/bilisail-mpv-android/actions/runs/52564026551)从 `b4b8b1df` 构建并公开发布 [v1.0.0](https://github.com/CKopoer/bilisail-mpv-android/releases/tag/v1.0.0)。[media-kit 清单](https://github.com/CKopoer/media-kit/blob/f982c315a7720bf59448dd3f51d9cba1aa300da0/media_kit/hook/native_bundles.json)按 ABI 固定 URL 和 SHA-256。Windows 上通过 media-kit 实际下载三个 JAR，逐一检查 ELF、对齐、导出与补丁特征。各架构的 JNI helper 与原 Predidit v1.3.1 附件中的对应文件一致。
+
+在独立源码目录中从进程 PATH 移除 Docker，并将 DOCKER_HOST 指向不可用地址。单独准备 ARM64 下载封装库后，用 [开发脚本](../../tool/build-android-development.ps1) 从空的 Android mpv 缓存构建普通入口测试版 Release。再用默认脚本重建，缓存归档未重写。两次 APK 的 libmpv.so、libmediakitandroidhelper.so 均与发布的 JAR 逐字节一致。签名与原测试版匹配。
+
+ARM64 旧库与新库的动态依赖、强导入、导出符号集合相同。API 28 静态检查通过，API 24–27 仍缺少两个 Vulkan 符号，详见[电视兼容性记录](../android-tv/01-platform.md)。本次未安装或实机播放，ARMv7 与 x86_64 验证到原生库。

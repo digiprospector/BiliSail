@@ -12,6 +12,16 @@
 
 2026-11-05 视频列表增加联合投稿的 BVID 跨页合并和主投稿优先，保留所选动态的完整互动身份；“动态·全部”和转发仍保留独立记录。接口对照、规则及验证见[联合投稿视频动态去重](coauthored-video-dynamics-2026-11-05.md)。
 
+## 评论与动态过滤
+
+在「设置 → 推荐与过滤 → 评论与动态过滤」中分别编辑两组关键词、开关两项带货屏蔽。沿用推荐过滤的[关键词匹配](../../lib/domain/keyword_index.dart)和编辑框，每行一个普通文本关键词，忽略大小写，每组最多 256 个，每个最多 64 个字符。清空词表不会改变带货开关。设置快照 98 新增 `commentFilter` 和 `dynamicFilter`，旧版缺失字段时词表为空、带货屏蔽关闭。
+
+- [共享评论区](../../lib/shared/ui/comments_panel.dart)按正文筛选置顶、普通评论、回复预览和楼中楼。Web 评论根据 `content.jump_url` 的商品标记或 `https://gaoneng.bilibili.com/tetris` 链接识别带货。普通短链不额外展开，未提供商品标记的推广可能漏过。
+- [动态列表](../../lib/shared/ui/sliver_dynamic_post_list.dart)和视频动态网格检查正文、图文摘要、标题及转发的原动态。商品附件和正文中的商品节点都计入带货。首页、空间、话题页遵循同一规则，直接打开动态详情仍可阅读。
+- 保存成功后本地重筛已加载内容，保留服务端计数、分页游标和原有容量限制。连续三页新增内容都被过滤时暂停自动翻页，可点「加载更多」继续。恢复推荐流默认设置不会清空评论和动态的过滤规则。
+
+只读对照 PiliPlus 2.2.1（`217fb54f`）的 `lib/grpc/reply.dart` 和 `lib/models/dynamics/result.dart`。本项目继续使用 Web 评论接口，未新增请求或依赖。离线测试覆盖[评论与回复](../../test/shared/ui/comments_auto_pagination_test.dart)、[动态列表与网格](../../test/features/feed/dynamic_filter_test.dart)及[设置交互](../../test/features/settings/content_filter_settings_test.dart)。未用真实账号或实机验证线上商品标记。
+
 ## 动态抽奖
 
 2026-12-24。首页动态、空间、话题、详情和图文阅读器共用抽奖窗口。
@@ -26,6 +36,14 @@
 验证使用 Flutter 3.50.2 和 Dart 3.14.2。[抽奖组件测试](../../test/features/dynamic/dynamic_lottery_test.dart)覆盖点击隔离、转发确认、会话切换、网页加载失败与大字号布局。[动态解析测试](../../packages/bili_api/test/dynamic_content_test.dart)和[专栏解析测试](../../packages/bili_api/test/article_client_test.dart)覆盖长 ID、占位链接和嵌套内容。另用项目字体和明暗主题渲染样例卡片并检查排版。
 
 Linux 下 `tool/check.ps1 -SkipPub` 通过，根应用和四包共 8,958 项测试通过，37 项因平台或原生环境限制跳过，其中包括未配置 `BILI_MUX_LIBRARY` 的 14 项封装测试。另有 7 项 iOS 工具测试因缺少 Swift 编译器跳过。未在实机上用真实账号验证网页、参与或领奖。
+
+### 2027-01-02 Android 网页登录态
+
+同一账号在 Windows 参与后，Android 重新打开抽奖页仍显示未参与。`webview_all` 1.5.0 的 Android 实现将 Cookie 值再次做 URI 编码。用模拟凭据在 Android 16 模拟器上核对原生 `CookieManager`，确认 `%2C` 被写成 `%252C`。插件读回时会解码一次，单靠读回比对会漏掉这个问题。Windows WebView2、Apple WKWebView 和 Linux WebKitGTK 的插件直接传值。
+
+[共享网页入口](../../lib/core/platform/bilibili_webview.dart)使用 Dart 的 `Cookie` 生成 `Set-Cookie`，保留原始值和凭据属性。[抽奖](../../test/features/dynamic/dynamic_lottery_test.dart)和[消息详情](../../test/core/platform/message_webview_test.dart)回归检查写入前的字段和序列化结果。升级插件时需复核 Android 是否仍通过 `forUrlStore` 和 `toSetCookieHeader()` 写入。
+
+修复后从 Flutter 测试环境取得 Android 插件发往原生层的模拟 Cookie，在无联网权限的 Android 16 模拟器测试应用中写入。原生读回确认 `www.bilibili.com`、`api.vc.bilibili.com` 和 `api.bilibili.com` 均保留原值，站外域名读不到。未用真实账号提交关注、转发或抽奖。
 
 ## 交互与状态
 

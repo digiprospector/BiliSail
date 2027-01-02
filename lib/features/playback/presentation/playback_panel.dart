@@ -5,8 +5,8 @@ import '../../../shared/ui/recommendation_playback_scope.dart';
 import '../../../domain/recommendation_playback_context.dart';
 import '../../../domain/playback_network.dart';
 
-import 'package:bili_danmaku/bili_danmaku.dart';
 import 'package:bili_player/bili_player.dart';
+import 'package:bili_danmaku/bili_danmaku.dart' show DanmakuHit;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -39,7 +39,7 @@ import '../../../shared/ui/width_layout_builder.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/danmaku_composer_draft.dart';
 import '../../../shared/ui/player_controls_menu_scope.dart';
-import '../../../shared/ui/smooth_scroll_behavior.dart';
+import '../../../shared/ui/text_field_scroll_boundary.dart';
 import '../../../domain/video.dart';
 import '../../settings/application/settings_controller.dart';
 import '../../settings/domain/app_settings.dart';
@@ -49,11 +49,13 @@ import '../../../core/presentation/input_scope.dart';
 import '../application/playback_shortcut_controller.dart';
 import '../application/media_command_pump.dart';
 import '../application/playback_session.dart';
+import '../application/danmaku_interaction_controller.dart';
 import '../application/playback_viewers_controller.dart';
 import '../domain/playback_repository.dart';
 import '../domain/content_playback.dart';
 import 'player_settings_dialog.dart';
 import 'player_danmaku_dialog.dart';
+import 'player_danmaku_overlay.dart';
 import 'player_more_dialog.dart';
 import 'mobile_player_controls.dart';
 import '../application/player_screenshot.dart';
@@ -79,12 +81,14 @@ import 'live_stream_picker.dart';
 import 'mini_player.dart';
 import 'playback_audio_notice.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/application/clipboard_link_controller.dart';
 import '../../../shared/ui/bili_icons.dart';
 import '../../../shared/ui/shortcut_hint.dart';
 import '../../settings/domain/shortcut_settings.dart';
 
 part 'television_player.dart';
 part 'television_player_menu.dart';
+part 'player_danmaku_interaction.dart';
 
 class PlaybackPanel extends ConsumerStatefulWidget {
   const PlaybackPanel({
@@ -135,6 +139,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   );
   bool _isFeatured = false;
   bool _television = false;
+  bool _televisionDisplay = false;
   bool _economy = false;
   final _fullScreenExitCover = ValueNotifier(false);
   final _panelPicture = PlayerPictureController();
@@ -183,6 +188,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   Object? _fullScreenRequest;
   Completer<void>? _browseLayoutReady;
   FullScreenOrientation? _fullScreenOrientation;
+  ValueNotifier<FullScreenDirection>? _directionOverride;
   StreamSubscription<FullScreenOrientation?>? _deviceOrientationSubscription;
   bool? _viewLandscape;
   bool _landscapeRotationPending = false;
@@ -191,7 +197,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   Object? _portraitExitRequest;
   Object? _deviceOrientationOwner;
   FullScreenOrientation? _deviceOrientation;
-  bool? _rotationCompact, _displayCompact;
+  bool? _rotationEnabled;
   bool _deviceOrientationBaselinePending = false;
   bool _deviceRotationBlocked = false;
   bool _metricsBaselinePending = false;
@@ -209,6 +215,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     _networkChanged();
     _session.playbackNetwork?.addListener(_networkChanged);
     _session.snapshots.addListener(_updateFullScreenOrientation);
+    widget.window.multiWindowMode.addListener(_rotationPolicyChanged);
     _session.snapshots.addListener(_onPlaybackCompleted);
     _shortcuts = PlaybackShortcutController(
       session: _session,
@@ -238,6 +245,13 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     final previousEconomy = _economy;
     final scope = TelevisionScope.maybeOf(context);
     _television = scope?.enabled == true;
+    final televisionDisplay = _television || scope?.televisionDisplay == true;
+    if (televisionDisplay != _televisionDisplay) {
+      _televisionDisplay = televisionDisplay;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _rotationPolicyChanged();
+      });
+    }
     _economy = _television && scope?.economy == true;
     final featured = FeaturedPagingScope.maybeOf(context);
     final isFeatured = featured != null;
@@ -254,9 +268,8 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     final recommendationChanged = recommendation != _recommendation;
     _recommendation = recommendation;
     _view = View.of(context);
-    _viewLandscape ??= _isRotationLandscape;
-    _rotationCompact ??= _usesCompactRotation;
-    _displayCompact ??= _isPhoneDisplay;
+    _viewLandscape ??= _isViewLandscape;
+    _rotationEnabled ??= _allowsRotationActions;
     final commands = PlaybackPageCommands.maybeOf(context);
     final navigation = PlaybackNavigation.maybeOf(context);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -482,6 +495,10 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   @override
   void didUpdateWidget(covariant PlaybackPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.window != oldWidget.window) {
+      oldWidget.window.multiWindowMode.removeListener(_rotationPolicyChanged);
+      widget.window.multiWindowMode.addListener(_rotationPolicyChanged);
+    }
     final sourceChanged =
         widget.detail?.summary.id != oldWidget.detail?.summary.id ||
         widget.part?.playbackKey != oldWidget.part?.playbackKey ||
@@ -521,7 +538,13 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     }
     if (!identical(widget.settings, oldWidget.settings)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _settings.value = widget.settings;
+        if (!mounted) return;
+        _settings.value = widget.settings;
+        if (widget.settings.fullScreenDirection !=
+                oldWidget.settings.fullScreenDirection ||
+            widget.settings.orientation != oldWidget.settings.orientation) {
+          _rotationPolicyChanged();
+        }
       });
     }
   }
@@ -551,6 +574,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       widget.window.onMiniPlayerRequested = null;
     }
     WidgetsBinding.instance.removeObserver(this);
+    widget.window.multiWindowMode.removeListener(_rotationPolicyChanged);
     _session.snapshots.removeListener(_updateFullScreenOrientation);
     _session.snapshots.removeListener(_onPlaybackCompleted);
     _dismissFullScreen();
@@ -579,6 +603,9 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     if (!_locked.value) return;
     _controlsVisible.value = true;
     _locked.value = false;
+    if (!_exitingFullScreen && _fullScreenPresented) {
+      _updateFullScreenOrientation();
+    }
   }
 
   void _backFromFullScreen() {
@@ -786,7 +813,10 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
 
   FullScreenOrientation? get _videoOrientation {
     final dimensions = _session.snapshots.value.videoDimensions;
-    if (dimensions == null || dimensions.width <= 0 || dimensions.height <= 0) {
+    if (dimensions == null ||
+        dimensions.width <= 0 ||
+        dimensions.height <= 0 ||
+        dimensions.width == dimensions.height) {
       return null;
     }
     return dimensions.width > dimensions.height
@@ -794,7 +824,29 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         : FullScreenOrientation.portrait;
   }
 
+  FullScreenDirection get _direction {
+    final choice = _directionOverride?.value ?? FullScreenDirection.automatic;
+    return choice == FullScreenDirection.automatic
+        ? widget.settings.fullScreenDirection
+        : choice;
+  }
+
   FullScreenOrientation? get _preferredFullScreenOrientation {
+    if (widget.window.hasDesktopWindow || _televisionDisplay) return null;
+    switch (_direction) {
+      case FullScreenDirection.followApp:
+        return null;
+      case FullScreenDirection.landscape:
+        return FullScreenOrientation.landscape;
+      case FullScreenDirection.portrait:
+        return FullScreenOrientation.portrait;
+      case FullScreenDirection.automatic:
+        if (!_isPhoneDisplay) return null;
+      case FullScreenDirection.video:
+        break;
+    }
+    // Keep the current orientation for square pictures and while waiting for
+    // usable dimensions, including a source switch within the same route.
     return _videoOrientation ??
         _fullScreenOrientation ??
         (_isViewLandscape
@@ -803,37 +855,22 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   }
 
   bool get _isPhoneDisplay {
-    if (widget.window.hasDesktopWindow) return false;
+    if (widget.window.hasDesktopWindow || _televisionDisplay) return false;
     // Orientation locks can letterbox tablets. Use the physical display rather
     // than the app viewport, which can already be narrowed by compatibility mode
     // or multi-window. The shortest side keeps phone rotation below the cutoff.
     return WindowSizePolicy.compactDisplay(WindowSizePolicy.displaySize(_view));
   }
 
-  bool get _usesCompactRotation {
-    if (_television ||
-        widget.window.hasDesktopWindow ||
-        (!_fullScreen && !widget.window.allowsAutomaticRotation)) {
-      return false;
-    }
-    final view = _view;
-    return WindowSizePolicy.compactLayout(
-      mobile: true,
-      displaySize: WindowSizePolicy.displaySize(view),
-      availableWidth: WindowSizePolicy.availableWidth(view),
-    );
-  }
+  bool get _allowsRotationActions =>
+      _direction == FullScreenDirection.automatic &&
+      widget.window.allowsAutomaticRotation &&
+      widget.window.supportsPhoneRotationActions &&
+      !widget.window.multiWindowMode.value &&
+      _isPhoneDisplay;
 
   bool get _isViewLandscape {
     final size = _view.physicalSize;
-    return size.width > size.height;
-  }
-
-  bool get _isRotationLandscape {
-    if (_isPhoneDisplay) return _isViewLandscape;
-    final size = WindowSizePolicy.displaySize(_view);
-    // A narrow tablet split can remain portrait-shaped after the device turns.
-    // Its unrestricted display rotation, rather than a window resize, is input.
     return size.width > size.height;
   }
 
@@ -891,49 +928,27 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   @override
   void didChangeMetrics() {
     if (_browseLayoutRestored) _completeBrowseLayoutWait();
-    final landscape = _isRotationLandscape;
-    final compact = _usesCompactRotation;
-    final phone = _isPhoneDisplay;
-    final sizeClassChanged =
-        compact != _rotationCompact || phone != _displayCompact;
-    _rotationCompact = compact;
-    _displayCompact = phone;
-    if (sizeClassChanged) {
-      // Folding, unfolding and split-window boundaries change layout, not the
-      // user's fullscreen intent. The next sensor sample is a new baseline.
-      _viewLandscape = landscape;
-      _landscapeRotationPending = false;
-      _portraitExitRequest = null;
-      _physicalLandscapeSeen = false;
-      _deviceOrientationBaselinePending = true;
-      _metricsBaselinePending = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        // Display metadata and the view rectangle can arrive separately during
-        // the same fold. Consume the final rectangle as the new baseline.
-        _metricsBaselinePending = false;
-        _viewLandscape = _isRotationLandscape;
-      });
-    } else if (landscape != _viewLandscape) {
+    if (_rotationEnabled != _allowsRotationActions) {
+      _rotationPolicyChanged();
+      return;
+    }
+    final landscape = _isViewLandscape;
+    if (landscape != _viewLandscape) {
       _viewLandscape = landscape;
       _landscapeRotationPending =
           !_fullScreen &&
           _active &&
           _appResumed &&
-          compact &&
-          (!phone ||
-              (widget.window.supportsPhoneRotationActions &&
-                  !_deviceRotationBlocked)) &&
+          _allowsRotationActions &&
+          !_deviceRotationBlocked &&
           !_metricsBaselinePending &&
           !widget.window.keepsBrowsePortrait &&
           landscape;
       if (landscape) _portraitExitRequest = null;
       if (!landscape &&
           _fullScreen &&
-          compact &&
-          (!phone ||
-              (widget.window.supportsPhoneRotationActions &&
-                  !_deviceRotationBlocked)) &&
+          _allowsRotationActions &&
+          !_deviceRotationBlocked &&
           !_metricsBaselinePending &&
           !widget.window.keepsBrowsePortrait &&
           _videoOrientation == FullScreenOrientation.landscape) {
@@ -943,12 +958,31 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     _updateFullScreenOrientation();
   }
 
+  void _rotationPolicyChanged() {
+    // An override, fold or split-window transition is not a physical turn.
+    _rotationEnabled = _allowsRotationActions;
+    _viewLandscape = _isViewLandscape;
+    _landscapeRotationPending = false;
+    _portraitExitRequest = null;
+    _physicalLandscapeSeen = false;
+    _deviceOrientation = null;
+    _deviceOrientationBaselinePending = true;
+    _metricsBaselinePending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // Display metadata and the view rectangle may arrive separately.
+      _metricsBaselinePending = false;
+      _viewLandscape = _isViewLandscape;
+    });
+    _updateFullScreenOrientation();
+  }
+
   void _scheduleAutoFullScreen() {
     if (_rotationCallbackPending ||
         !_landscapeRotationPending ||
         !_active ||
         !_appResumed ||
-        !_usesCompactRotation ||
+        !_allowsRotationActions ||
         _fullScreen ||
         !_session.ownsPlayback(this) ||
         !_session.snapshots.value.desiredPlaying ||
@@ -961,9 +995,9 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       if (!mounted ||
           !_active ||
           !_appResumed ||
-          !_usesCompactRotation ||
+          !_allowsRotationActions ||
           !_landscapeRotationPending ||
-          (!_isRotationLandscape &&
+          (!_isViewLandscape &&
               _deviceOrientation != FullScreenOrientation.landscape) ||
           !_session.ownsPlayback(this) ||
           !_session.snapshots.value.desiredPlaying ||
@@ -984,7 +1018,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       if (mounted &&
           _active &&
           _appResumed &&
-          _usesCompactRotation &&
+          _allowsRotationActions &&
           !_locked.value &&
           identical(exitRequest, _portraitExitRequest) &&
           identical(request, _fullScreenRequest)) {
@@ -1000,9 +1034,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         !_exitingFullScreen &&
         _active &&
         _appResumed &&
-        _isPhoneDisplay &&
-        (_fullScreen || widget.window.allowsAutomaticRotation) &&
-        widget.window.supportsPhoneRotationActions &&
+        _allowsRotationActions &&
         (_fullScreen
             ? _fullScreenRequest != null
             : _session.ownsPlayback(this) &&
@@ -1027,7 +1059,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       if (!mounted ||
           !_active ||
           !_appResumed ||
-          !_isPhoneDisplay ||
+          !_allowsRotationActions ||
           !identical(owner, _deviceOrientationOwner)) {
         return;
       }
@@ -1254,13 +1286,25 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         child: child,
         builder: (context, controller, local) => controller == null || !_active
             ? local!
-            : CastingPlayerView(
-                controller: controller,
-                seekSeconds: widget.settings.shortcuts.seekSeconds,
-                pageCommands: _pageCommands,
-                fullScreen: fullScreen,
-                onDevices: () => unawaited(_openCasting(context)),
-                onFullScreen: fullScreen ? _exitFullScreen : _enterFullScreen,
+            : ValueListenableBuilder(
+                valueListenable: _navigation,
+                builder: (context, navigation, _) => CastingPlayerView(
+                  controller: controller,
+                  seekSeconds: widget.settings.shortcuts.seekSeconds,
+                  pageCommands: _pageCommands,
+                  fullScreen: fullScreen,
+                  onDevices: () => unawaited(_openCasting(context)),
+                  onFullScreen: fullScreen ? _exitFullScreen : _enterFullScreen,
+                  windowNavigation:
+                      navigation != null && navigation.replacesWindowButtons
+                      ? PlaybackNavigationButtons(
+                          onBack: fullScreen
+                              ? _exitFullScreen
+                              : () => _navigateFromPlayer(navigation.onBack),
+                          onHome: () => _navigateFromPlayer(navigation.onHome),
+                        )
+                      : null,
+                ),
               ),
       );
 
@@ -1300,9 +1344,13 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     _shortcuts.cancel();
     final request = Object();
     final providerContainer = ProviderScope.containerOf(context);
-    _fullScreenOrientation = widget.window.hasDesktopWindow
+    final directionOverride =
+        widget.window.hasDesktopWindow || _televisionDisplay
         ? null
-        : _preferredFullScreenOrientation;
+        : (ValueNotifier(FullScreenDirection.automatic)
+            ..addListener(_rotationPolicyChanged));
+    _directionOverride = directionOverride;
+    _fullScreenOrientation = _preferredFullScreenOrientation;
     _fullScreenRequest = request;
     _landscapeRotationPending = false;
     // While portrait browsing is locked, only physical posture can confirm a
@@ -1384,6 +1432,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                     child: _castOrLocal(
                       fullScreen: true,
                       child: _PlayerView(
+                        directionOverride: directionOverride,
                         visibleStatusBarPixels:
                             widget.window.visibleStatusBarPixels,
                         onCast: _openCasting,
@@ -1400,12 +1449,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                             widget.danmakuComposerBuilder == null
                             ? null
                             : (context) => _buildDanmakuComposer(context),
-                        danmakuOverlayBuilder:
-                            widget.danmakuOverlayBuilder == null
-                            ? null
-                            : (context) =>
-                                  widget.danmakuOverlayBuilder?.call(context) ??
-                                  const SizedBox.shrink(),
+                        danmakuOverlayBuilder: _externalDanmakuBuilder,
                         pageCommands: _pageCommands,
                         navigation: _navigation,
                         onNavigate: _navigateFromPlayer,
@@ -1449,8 +1493,10 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         if (navigator.mounted && route.isActive) navigator.removeRoute(route);
       }
     } finally {
-      if (mounted) _unlock();
       _fullScreenPresented = false;
+      if (mounted) _unlock();
+      _directionOverride = null;
+      directionOverride?.dispose();
       _stopDeviceOrientation();
       if (identical(_fullScreenRequest, request)) _fullScreenRequest = null;
       _fullScreenRoute = null;
@@ -1464,7 +1510,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         _featuredInline?.value = _panelPicture.value;
         setState(() => _fullScreen = false);
         _syncFeaturedSurface();
-        _syncDeviceOrientation();
+        _rotationPolicyChanged();
         if (_miniAfterFullScreen) {
           _miniAfterFullScreen = false;
           await WidgetsBinding.instance.endOfFrame;
@@ -1633,6 +1679,21 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                 !service.apple &&
                 await service.isSupported();
       if (!mounted || !_active || !identical(_miniRequest, request)) return;
+      if (systemPip && service.apple) {
+        final generation = _session.sourceGeneration;
+        final engine = _session.engine;
+        if (engine case VideoOutputSource(:final videoOutput)) {
+          if (videoOutput case PictureInPictureOutput pip) {
+            await pip.preparePictureInPicture();
+          }
+        }
+        if (!mounted || !_active || !identical(_miniRequest, request)) return;
+        if (generation != _session.sourceGeneration ||
+            !identical(engine, _session.engine)) {
+          await _exitMiniPlayer();
+          return;
+        }
+      }
       final box = context.findRenderObject();
       final rect = box is RenderBox && box.hasSize
           ? Rect.fromPoints(
@@ -1708,6 +1769,8 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
               window: widget.window,
               controlsVisible: _controlsVisible,
               settings: _settings,
+              onToggleComments: () => widget.onToggleComments(),
+              danmakuOverlayBuilder: _externalDanmakuBuilder,
               systemPip: _systemPip,
               onRestore: () => unawaited(_exitMiniPlayer()),
               onClose: () {
@@ -1985,6 +2048,14 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     ),
   );
 
+  // Overlay entries can outlive the widget configuration that opened them.
+  WidgetBuilder? get _externalDanmakuBuilder =>
+      widget.danmakuOverlayBuilder == null
+      ? null
+      : (context) =>
+            widget.danmakuOverlayBuilder?.call(context) ??
+            const SizedBox.shrink();
+
   Widget _buildDanmakuComposer(BuildContext context) {
     final generation = _session.sourceGeneration;
     final epoch = _session.sessionEpoch();
@@ -2014,6 +2085,31 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   void _navigateFromPlayer(VoidCallback action) {
     _shortcuts.cancel();
     _dismissMiniPlayer();
+    final navigation = _navigation.value;
+    if (_fullScreen &&
+        navigation != null &&
+        navigation.replacesWindowButtons &&
+        action == navigation.onHome) {
+      // Activating another AppKit tab during the native fullscreen transition
+      // can change which window receives the exit. Wait for its owner first.
+      if (_fullScreenRequest == null) return;
+      final window = widget.window;
+      final generation = _session.sourceGeneration;
+      _dismissFullScreen();
+      unawaited(
+        _windowState.commands.then((_) {
+          if (mounted &&
+              _active &&
+              widget.window == window &&
+              _fullScreenRequest == null &&
+              _session.sourceGeneration == generation &&
+              _navigation.value?.replacesWindowButtons == true) {
+            action();
+          }
+        }),
+      );
+      return;
+    }
     _dismissFullScreen();
     action();
   }
@@ -2021,6 +2117,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
 
 class _PlayerView extends ConsumerStatefulWidget {
   const _PlayerView({
+    this.directionOverride,
     this.visibleStatusBarPixels,
     required this.session,
     required this.onCast,
@@ -2042,6 +2139,7 @@ class _PlayerView extends ConsumerStatefulWidget {
     this.danmakuOverlayBuilder,
   });
   final PlaybackSession session;
+  final ValueNotifier<FullScreenDirection>? directionOverride;
   final ValueListenable<double>? visibleStatusBarPixels;
   final Future<void> Function(BuildContext) onCast;
   final ValueListenable<AppSettings> settings;
@@ -2181,13 +2279,15 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     _HeaderConstraints space,
     List<Widget> leading,
     List<Widget> buttons,
+    Widget? close,
     Widget more, {
     required bool smallWindow,
-    required bool compact,
+    required bool needsMore,
     required String? viewers,
     required bool completed,
     required bool social,
     required bool controls,
+    required Widget Function(Widget) wrapInformation,
     required EdgeInsets padding,
     required Widget? rateFeedback,
   }) {
@@ -2209,7 +2309,9 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
       social: social,
     );
     final editing =
-        _composeExpanded ||
+        (_composeExpanded &&
+            _cachedControlsLayout?.showSend == true &&
+            _cachedControlsLayout?.compact == true) ||
         _controlEditorFocused ||
         ModalRoute.isCurrentOf(context) == false;
     final capture = _captureAction();
@@ -2222,18 +2324,14 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
         title: _mobileTitle(),
         editing: editing,
         viewers: smallWindow ? null : viewers,
+        wrapInformation: wrapInformation,
         leading: leading,
         buttons: buttons,
-        tools: (items) => _ScrollablePlayerTools(
-          // Balance the scrollbar clearance so icons share the status row's center.
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          children: items,
-        ),
-        more:
-            smallWindow ||
-                (!compact && capture != null && !geometry.showCapture)
-            ? more
-            : null,
+        tools: (items) => Row(children: items),
+        trailing: [
+          ?close,
+          if (needsMore || (capture != null && !geometry.showCapture)) more,
+        ],
         onLock:
             editing ||
                 completed ||
@@ -2273,7 +2371,12 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
   final _swipeSeekPreview = ValueNotifier<Duration?>(null);
   final FocusNode _focusNode = FocusNode(debugLabel: 'video player');
   final _featuredControlsOpacity = ValueNotifier(0.0);
+  late final _featuredFade = Animation<double>.fromValueListenable(
+    _featuredControlsOpacity,
+  );
   final GlobalKey _playerBoundsKey = GlobalKey();
+  late final _danmakuSurface = GlobalKey();
+  int? _headerPointer;
   bool _composeExpanded = false;
   final GlobalKey _composerKey = GlobalKey();
   late final _interaction = PlayerControlsInteraction(
@@ -2295,7 +2398,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
   int _openControlsMenus = 0;
   ModalRoute<void>? _composerDialogRoute;
   bool _composerDialogOpen = false;
-  ModalRoute<void>? _toolsDialogRoute;
+  ModalRoute<VoidCallback>? _toolsDialogRoute;
   bool _toolsDialogOpen = false;
 
   bool get _appActive => _interaction.appActive;
@@ -2460,9 +2563,45 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
   }
 
   void _onPointerDown(PointerDownEvent event) {
+    // The header and surface have both handled this down by now.
+    _headerPointer = null;
     if (widget.locked.value) return;
     _scheduleCursorHide();
     _interaction.onPointerDown(event);
+  }
+
+  // Keep backend surface gestures out of this arena so a scale recognizer
+  // cannot claim a swipe before our drags.
+  Widget _tapTarget(
+    VoidCallback tap, {
+    VoidCallback? secondaryTap,
+    VoidCallback? doubleTap,
+  }) => GestureDetector(
+    key: const ValueKey('player-surface-tap-target'),
+    behavior: HitTestBehavior.opaque,
+    onTap: tap,
+    onSecondaryTap: secondaryTap,
+    onDoubleTap: doubleTap ?? _onSurfaceDoubleTap,
+  );
+
+  bool get _danmakuInteractionActive =>
+      widget.settings.value.danmakuInteractionEnabled &&
+      widget.settings.value.danmakuEnabled &&
+      widget.active &&
+      _appActive &&
+      !widget.locked.value &&
+      !widget.session.audioOnly &&
+      !widget.session.isCastingRemotely &&
+      !widget.session.isResolving &&
+      widget.session.error == null &&
+      widget.session.media != null;
+
+  bool get _canSelectDanmaku {
+    final input = InputScope.of<Object>(context);
+    return !_multiplePictureTouches &&
+        _swipeSeekPreview.value == null &&
+        input?.routes.modal != true &&
+        (input?.dispatcher.barriers ?? 0) == 0;
   }
 
   void _onSurfaceTap() {
@@ -2532,7 +2671,12 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     widget.shortcuts.cancel();
     _onControlsMenuChanged(true);
     try {
-      await showPlayerSettings(context, tab: tab, session: widget.session);
+      await showPlayerSettings(
+        context,
+        tab: tab,
+        session: widget.session,
+        directionOverride: widget.directionOverride,
+      );
     } finally {
       widget.shortcuts.cancel();
       _onControlsMenuChanged(false);
@@ -2595,11 +2739,48 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     });
   }
 
-  Future<void> _openMoreDialog() {
+  Future<void> _openMoreDialog({
+    _ControlsLayout? layout,
+    List<PlayerMoreAction> extra = const [],
+  }) {
     final capture = _menuCapture();
-    final showInfo = PlaybackInfoScope.read(context)?.showInfo ?? true;
+    final showInfo =
+        !widget.fullScreen &&
+        (PlaybackInfoScope.read(context)?.showInfo ??
+            FeaturedPagingScope.maybeOf(context) == null);
+    final commands = widget.pageCommands.value;
+    final session = widget.session;
     return _openToolsDialog(
       (_, bounds) => PlayerMoreDialog(
+        showQuality: layout?.showQuality != true,
+        showRate: layout?.showRate != true,
+        actions: [
+          if (commands?.episodePicker != null && layout?.showEpisodes != true)
+            ('选集', Icons.playlist_play, _openEpisodePicker),
+          if (commands != null && (session.detail?.parts.length ?? 0) > 1)
+            ('上一分 P', Icons.skip_previous, commands.previousPart),
+          if (commands != null &&
+              commands.hasNext &&
+              !session.isResolving &&
+              layout?.inputs.hasNextButton == true &&
+              layout?.showStep == false)
+            ('下一集', Icons.skip_next, commands.nextPart),
+          if (layout?.inputs.hasComposer == true &&
+              layout?.showSend == false &&
+              layout?.showInlineComposer == false)
+            (
+              '发送弹幕',
+              Icons.edit_outlined,
+              () => unawaited(_openComposerDialog(context)),
+            ),
+          if (layout?.showDanmaku == false)
+            (
+              widget.settings.value.danmakuEnabled ? '关闭弹幕' : '开启弹幕',
+              BiliIcons.danmaku,
+              widget.onToggleComments,
+            ),
+          ...extra,
+        ],
         miniPlayerSettings: widget.navigation.value?.mobile == null
             ? null
             : Padding(
@@ -2633,10 +2814,6 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     (context, bounds) => PlayerBoundsBuilder(
       playerBounds: bounds,
       builder: (context, rect) {
-        if (!widget.fullScreen && _cachedControlsLayout?.compact == true) {
-          _dismissToolsDialog();
-          return const SizedBox.shrink();
-        }
         if (rect == null || rect.isEmpty) return const SizedBox.shrink();
         return Stack(
           children: [
@@ -2699,16 +2876,18 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
   ) async {
     if (_toolsDialogOpen || !widget.active) return;
     _toolsDialogOpen = true;
+    final generation = widget.session.sourceGeneration;
+    VoidCallback? action;
     final container = ProviderScope.containerOf(context);
     widget.shortcuts.cancel();
     _onControlsMenuChanged(true);
     try {
-      await showAppDialog<void>(
+      action = await showAppDialog<VoidCallback>(
         context: context,
         barrierColor: Colors.transparent,
         useSafeArea: false,
         builder: (context) {
-          _toolsDialogRoute = ModalRoute.of<void>(context);
+          _toolsDialogRoute = ModalRoute.of<VoidCallback>(context);
           return UncontrolledProviderScope(
             container: container,
             child: Theme(
@@ -2739,13 +2918,19 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
         _onControlsMenuChanged(false);
       }
     }
+    // Release the current dialog before a menu action opens the episode picker.
+    if (mounted &&
+        widget.active &&
+        widget.session.sourceGeneration == generation) {
+      action?.call();
+    }
   }
 
   Widget _controlsVisibility({
     required bool visible,
     required Widget child,
     bool retainDynamicPress = false,
-    bool passThrough = false,
+    HitTestBehavior hitTestBehavior = HitTestBehavior.opaque,
     ValueNotifier<double>? featuredOpacity,
   }) => FadingPlayerControls(
     visible: visible,
@@ -2753,9 +2938,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     child: PlayerControlRegion(
       interaction: _interaction,
       trackPress: !_interaction.dynamicMode || retainDynamicPress,
-      hitTestBehavior: passThrough
-          ? HitTestBehavior.deferToChild
-          : HitTestBehavior.opaque,
+      hitTestBehavior: hitTestBehavior,
       child: child,
     ),
   );
@@ -2882,46 +3065,23 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     return _cachedControlsLayout = _ControlsLayout(inputs);
   }
 
-  Widget _buildDanmakuOverlay(AppSettings settings) {
-    final session = widget.session;
-    final overlay = Opacity(
-      opacity: settings.danmakuOpacity,
-      child: switch (widget.danmakuOverlayBuilder) {
-        final builder? => Builder(builder: builder),
-        null when session.isLive => const SizedBox.shrink(),
-        null => DanmakuOverlay(
-          controller: session.danmaku,
-          // Control fades must not move bottom comments or remove active lanes.
-          bottomInset: 48,
-        ),
-      },
-    );
-    final output = switch (session.engine) {
-      VideoOutputSource source => source.videoOutput,
-      _ => null,
-    };
-    if (output case VideoFrameReadiness readiness) {
-      return ValueListenableBuilder<bool>(
-        valueListenable: readiness.frameReady,
-        child: overlay,
-        builder: (context, ready, child) =>
-            ready ? child ?? const SizedBox.shrink() : const SizedBox.shrink(),
-      );
-    }
-    return overlay;
-  }
-
   Widget _buildPlayer(BuildContext context) {
     final session = widget.session;
     final featured = FeaturedPagingScope.maybeOf(context);
     final featuredPicture = FeaturedPictureScope.maybeOf(context);
     final overlay = featured?.videoOverlay?.call(_featuredControlsOpacity);
-    // The featured menu is accessible even when playback controls are hidden.
+    // The independent overlay can open its menu with playback controls hidden.
     final videoOverlay = overlay == null
         ? null
-        : PlayerControlsMenuScope(
-            onChanged: (open) => _onControlsMenuChanged(open, reveal: false),
-            child: overlay,
+        : PlayerControlRegion(
+            interaction: _interaction,
+            trackPress: false,
+            // Only the painted cards consume input.
+            hitTestBehavior: HitTestBehavior.deferToChild,
+            child: PlayerControlsMenuScope(
+              onChanged: (open) => _onControlsMenuChanged(open, reveal: false),
+              child: overlay,
+            ),
           );
     final usesSlotPicture = featured?.inlinePicture != null;
     final featuredNavigation = featured == null
@@ -3009,6 +3169,10 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                       ? session.snapshots
                       : featuredDisplaySnapshots(session);
                   final settings = widget.settings.value;
+                  final interactiveDanmaku =
+                      _danmakuInteractionActive &&
+                      !_television &&
+                      !snapshot.isSeeking;
                   final reserveHighEnergy =
                       featured != null && settings.highEnergyProgressEnabled;
                   final completedOverlay =
@@ -3067,6 +3231,13 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                       widget.onNavigate(actions.onHome),
                                   icon: const Icon(Icons.home_outlined),
                                 ),
+                              if (actions?.onClose case final close?
+                                  when !widget.fullScreen)
+                                IconButton(
+                                  tooltip: '关闭播放',
+                                  onPressed: () => widget.onNavigate(close),
+                                  icon: const Icon(Icons.close),
+                                ),
                               if (onOpenDetails != null)
                                 IconButton(
                                   tooltip: '进入视频详情',
@@ -3084,6 +3255,9 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                   final controls =
                       !locked &&
                       (widget.controlsVisible.value || session.error != null);
+                  final followControls =
+                      settings.featuredOverlayMode ==
+                      FeaturedOverlayMode.followControls;
                   final mobile =
                       widget.mobile &&
                       WindowSizePolicy.isMobile(Theme.of(context).platform) &&
@@ -3115,31 +3289,64 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                       final layout = _controlsLayout(
                         context,
                         progress.value,
-                        width - 20,
+                        math.max(0, width - insets.horizontal - 20),
                         hasInfoToggle: infoToggle != null,
                         hasOverlayToggle: overlayToggle != null,
                       );
                       final smallWindow = layout.compact && !widget.fullScreen;
+                      // Make room for guidance in place of the disabled timeline.
+                      final compactError =
+                          smallWindow && session.hasVideoPlaybackError;
+                      Widget restorePicture() => ValueListenableBuilder(
+                        valueListenable: widget.picture,
+                        builder: (context, value, _) =>
+                            value == PlayerPictureController.identity
+                            ? const SizedBox.shrink()
+                            : FilledButton.tonal(
+                                key: const ValueKey('player-restore-picture'),
+                                onPressed: widget.picture.reset,
+                                child: const Text('还原画面'),
+                              ),
+                      );
+
+                      // A translucent decoration sees the down before the
+                      // surface. A miss here must not become a playback tap.
+                      Widget headerInfo(Widget child) => interactiveDanmaku
+                          ? Listener(
+                              behavior: HitTestBehavior.translucent,
+                              onPointerDown: (event) =>
+                                  _headerPointer = event.pointer,
+                              child: IgnorePointer(child: child),
+                            )
+                          : child;
+
                       Widget header([
                         _HeaderConstraints? space,
                       ]) => _PlaybackViewers(
                         request: _appVisible ? _viewerRequest(session) : null,
                         builder: (viewers) => _controlsVisibility(
                           visible: controls,
-                          passThrough: space != null,
+                          hitTestBehavior: space != null
+                              ? HitTestBehavior.deferToChild
+                              : interactiveDanmaku
+                              ? HitTestBehavior.translucent
+                              : HitTestBehavior.opaque,
                           retainDynamicPress: true,
                           child: _PlayerTopBar(
+                            wrapInformation: headerInfo,
                             mobileBuilder: space == null
                                 ? null
-                                : (leading, buttons, more) {
+                                : (leading, buttons, close, more, needsMore) {
                                     return _mobileHeader(
                                       space,
                                       leading,
                                       buttons,
+                                      close,
                                       more,
                                       smallWindow: smallWindow,
-                                      compact: layout.compact,
+                                      needsMore: needsMore,
                                       viewers: viewers,
+                                      wrapInformation: headerInfo,
                                       completed: completedOverlay != null,
                                       social:
                                           videoOverlay != null &&
@@ -3158,10 +3365,15 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                             onRestoreFeaturedBottomNavigation:
                                 restoreFeaturedBottomNavigation,
                             onOpenDetails: onOpenDetails,
-                            smallWindow: smallWindow,
-                            showSleepTimer: !layout.compact,
+                            compact: layout.compact,
+                            availableWidth:
+                                width -
+                                (widget.fullScreen
+                                    ? MediaQuery.paddingOf(context).horizontal
+                                    : 0),
                             onMenuChanged: _onControlsMenuChanged,
-                            onMore: _openMoreDialog,
+                            onMore: (extra) =>
+                                _openMoreDialog(layout: layout, extra: extra),
                             fullScreen: widget.fullScreen,
                             onExitFullScreen: _toggleFullScreen,
                             onNavigate: widget.onNavigate,
@@ -3188,6 +3400,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                     session.engine,
                                   ),
                                   engine: session.engine,
+                                  enhancements: session.videoEnhancements,
                                   autoSwitchSystemHdr: session
                                       .autoSwitchSystemHdr(
                                         fullScreen: widget.fullScreen,
@@ -3196,16 +3409,16 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                 ),
                               ),
                             ?featuredPicture?.preview,
-                            if (widget.active &&
-                                settings.danmakuEnabled &&
-                                !session.isResolving &&
-                                session.media != null &&
-                                session.error == null &&
-                                snapshot.phase != PlaybackPhase.idle &&
-                                snapshot.phase != PlaybackPhase.opening &&
-                                snapshot.phase != PlaybackPhase.failed &&
-                                snapshot.phase != PlaybackPhase.disposed)
-                              _buildDanmakuOverlay(settings),
+                            if (widget.active)
+                              PlayerDanmakuOverlay(
+                                surfaceKey: settings.danmakuInteractionEnabled
+                                    ? _danmakuSurface
+                                    : null,
+                                session: session,
+                                settings: settings,
+                                phase: snapshot.phase,
+                                overlayBuilder: widget.danmakuOverlayBuilder,
+                              ),
                             Positioned.fill(
                               child: RepaintBoundary(
                                 child: PlayerPictureControls(
@@ -3358,86 +3571,35 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                                   },
                                                 ),
                                         },
-                                        child: GestureDetector(
-                                          key: const ValueKey(
-                                            'player-surface-tap-target',
-                                          ),
-                                          // Keep backend surface gestures out of
-                                          // this arena; media-kit's scale recognizer
-                                          // can claim a swipe before our drags.
-                                          behavior: HitTestBehavior.opaque,
-                                          onTap: _onSurfaceTap,
-                                          onDoubleTap: _onSurfaceDoubleTap,
-                                        ),
+                                        child: interactiveDanmaku
+                                            ? _DanmakuGestureSurface(
+                                                key: ValueKey((
+                                                  session,
+                                                  sourceGeneration,
+                                                  session.sessionEpoch(),
+                                                )),
+                                                owner: this,
+                                                session: session,
+                                              )
+                                            : _tapTarget(_onSurfaceTap),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                            Positioned(
-                              bottom: smallWindow ? 56 : 96,
-                              left: 0,
-                              right: 0,
-                              child: ValueListenableBuilder(
-                                valueListenable: widget.picture,
-                                builder: (context, value, _) =>
-                                    controls &&
-                                        value !=
-                                            PlayerPictureController.identity
-                                    ? Center(
-                                        child: FilledButton.tonal(
-                                          key: const ValueKey(
-                                            'player-restore-picture',
-                                          ),
-                                          onPressed: widget.picture.reset,
-                                          child: const Text('还原画面'),
-                                        ),
-                                      )
-                                    : const SizedBox.shrink(),
+                            if (controls && featured == null)
+                              Positioned(
+                                bottom: smallWindow ? 56 : 96,
+                                left: 0,
+                                right: 0,
+                                child: Center(child: restorePicture()),
                               ),
-                            ),
                             if (rateFeedback != null && !rateInHeader)
                               Positioned(
                                 left: insets.left + 16,
                                 top: insets.top + (controls ? 52 : 16),
                                 child: rateFeedback,
-                              ),
-                            if (!smallWindow &&
-                                layout.compact &&
-                                session.isLive &&
-                                !_composeExpanded &&
-                                session.error == null &&
-                                !session.isResolving &&
-                                snapshot.phase != PlaybackPhase.opening)
-                              Center(
-                                key: const ValueKey(
-                                  'player-control-actions-layer',
-                                ),
-                                child: _controlsVisibility(
-                                  visible: controls,
-                                  child: Row(
-                                    key: const ValueKey(
-                                      'compact-playback-actions',
-                                    ),
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      _PlayButton(
-                                        session: session,
-                                        snapshot: snapshot,
-                                        onFocus: _focusNode.requestFocus,
-                                        prominent: true,
-                                        shortcuts:
-                                            widget.settings.value.shortcuts,
-                                      ),
-                                      _LiveReloadButton(
-                                        session: session,
-                                        onFocus: _focusNode.requestFocus,
-                                        prominent: true,
-                                      ),
-                                    ],
-                                  ),
-                                ),
                               ),
                             if (!mobile)
                               Positioned(
@@ -3467,13 +3629,10 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                             ),
                                             const SizedBox(width: 8),
                                             Expanded(
-                                              child: Text(
+                                              child: _PlaybackErrorMessage(
                                                 error,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                ),
+                                                session,
+                                                compact: compactError,
                                               ),
                                             ),
                                             PopupMenuButton<String>(
@@ -3847,7 +4006,8 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                                       ),
                                                     ),
                                                   ),
-                                                if (!session.isLive)
+                                                if (!session.isLive &&
+                                                    !compactError)
                                                   ValueListenableBuilder(
                                                     valueListenable:
                                                         session.highEnergy,
@@ -3943,15 +4103,12 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                                     ),
                                                   ),
                                                 Padding(
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 10,
-                                                      ),
+                                                  padding: EdgeInsets.only(
+                                                    left: insets.left + 10,
+                                                    right: insets.right + 10,
+                                                  ),
                                                   child: _ControlBar(
                                                     progress: progress,
-                                                    menuCapture: mobile
-                                                        ? _menuCapture
-                                                        : null,
                                                     trackTime:
                                                         controls ||
                                                         featured == null,
@@ -3961,6 +4118,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                                         overlayToggle,
                                                     composerKey: _composerKey,
                                                     composeExpanded:
+                                                        layout.compact &&
                                                         _composeExpanded,
                                                     onToggleComposer: () =>
                                                         setState(
@@ -3987,7 +4145,6 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                                         widget.fullScreen,
                                                     onFocus:
                                                         _focusNode.requestFocus,
-                                                    onSettings: _openSettings,
                                                     onMenuChanged:
                                                         _onControlsMenuChanged,
                                                   ),
@@ -4001,14 +4158,19 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                   if (videoOverlay != null && !locked)
                                     LayoutId(
                                       id: _BottomPlayerSlot.featuredOverlay,
-                                      child: PlayerControlRegion(
-                                        interaction: _interaction,
-                                        trackPress: false,
-                                        // Only the painted cards consume input.
-                                        hitTestBehavior:
-                                            HitTestBehavior.deferToChild,
-                                        child: videoOverlay,
-                                      ),
+                                      child: followControls
+                                          ? FadingPlayerControls.transition(
+                                              visible: controls,
+                                              opacity: _featuredFade,
+                                              child: videoOverlay,
+                                            )
+                                          : videoOverlay,
+                                    ),
+                                  // Paint and hit-test above the featured cards.
+                                  if (controls && featured != null)
+                                    LayoutId(
+                                      id: _BottomPlayerSlot.restorePicture,
+                                      child: restorePicture(),
                                     ),
                                 ],
                               ),
@@ -4053,6 +4215,59 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
   }
 }
 
+class _PlaybackErrorMessage extends StatelessWidget {
+  const _PlaybackErrorMessage(
+    this.message,
+    this.session, {
+    this.tv = false,
+    this.compact = false,
+  });
+
+  final String message;
+  final PlaybackSession session;
+  final bool tv;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final alignment = tv ? TextAlign.center : TextAlign.start;
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: tv
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
+      children: [
+        Text(
+          message,
+          textAlign: alignment,
+          maxLines: tv ? 3 : 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: compact ? 13 : null,
+            height: compact ? 1.2 : null,
+          ),
+        ),
+        if (session.hasVideoPlaybackError)
+          Text(
+            session.contentTarget is OfflinePlaybackTarget
+                ? '可在「设置 → 画质与声音」切换视频输出方式'
+                : '可在「设置 → 画质与声音」切换视频编码或视频输出方式',
+            textAlign: alignment,
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: tv ? 16 : 12,
+              height: 1.2,
+            ),
+          ),
+      ],
+    );
+    return compact
+        ? MediaQuery.withClampedTextScaling(maxScaleFactor: 1.1, child: content)
+        : content;
+  }
+}
+
 enum _BottomPlayerSlot {
   header,
   controls,
@@ -4060,6 +4275,7 @@ enum _BottomPlayerSlot {
   subtitleMessage,
   sponsor,
   featuredOverlay,
+  restorePicture,
 }
 
 // Progress, subtitle layout and control fades change independently of video.
@@ -4145,6 +4361,19 @@ class _BottomPlayerLayout extends MultiChildLayoutDelegate {
       );
       positionChild(_BottomPlayerSlot.featuredOverlay, Offset.zero);
     }
+    if (hasChild(_BottomPlayerSlot.restorePicture)) {
+      final button = layoutChild(
+        _BottomPlayerSlot.restorePicture,
+        BoxConstraints.loose(size),
+      );
+      positionChild(
+        _BottomPlayerSlot.restorePicture,
+        Offset(
+          (size.width - button.width) / 2,
+          math.max(0, size.height - controlsHeight - 8 - button.height),
+        ),
+      );
+    }
     // The setting measures from the player edge. Lift only when needed to
     // clear the actual bar, including wrapped time and the expanded editor.
     final bottom = controlsVisible && controlsHeight + 8 > subtitleBottomPadding
@@ -4206,9 +4435,7 @@ class _BottomPlayerLayout extends MultiChildLayoutDelegate {
 const _playerTimeStyle = TextStyle(color: Colors.white70, fontSize: 11);
 
 class _ControlBar extends StatelessWidget {
-  final VoidCallback? Function()? menuCapture;
   const _ControlBar({
-    this.menuCapture,
     required this.progress,
     required this.trackTime,
     required this.layout,
@@ -4223,7 +4450,6 @@ class _ControlBar extends StatelessWidget {
     required this.onFullScreen,
     required this.fullScreen,
     required this.onFocus,
-    required this.onSettings,
     required this.onMenuChanged,
     this.danmakuComposerBuilder,
     this.pageCommands,
@@ -4245,7 +4471,6 @@ class _ControlBar extends StatelessWidget {
   final VoidCallback onFullScreen;
   final bool fullScreen;
   final VoidCallback onFocus;
-  final Future<void> Function(int) onSettings;
   final ValueChanged<bool> onMenuChanged;
   final WidgetBuilder? danmakuComposerBuilder;
   final _ControlsLayout layout;
@@ -4367,28 +4592,38 @@ class _ControlBar extends StatelessWidget {
         SizedBox(width: width, height: 40, child: child);
     final transport = [
       slot(play),
-      if (session.isLive && session.error == null)
+      if (session.isLive && session.error == null && layout.showStep)
         slot(_LiveReloadButton(session: session, onFocus: onFocus)),
     ];
-    final composerBuilder = danmakuComposerBuilder;
-    final composer = composerBuilder == null
-        ? null
-        : KeyedSubtree(
-            key: composerKey,
-            child: PlayerControlsMenuScope(
-              onChanged: onMenuChanged,
-              child: Builder(builder: composerBuilder),
-            ),
-          );
+    Widget? composer;
+    if (danmakuComposerBuilder case final builder?) {
+      final editor = Builder(builder: builder);
+      composer = KeyedSubtree(
+        key: composerKey,
+        child: PlayerControlsMenuScope(
+          onChanged: onMenuChanged,
+          // The featured PageView caches neighbors via implicit scrolling.
+          // Keep caret padding from scrolling the video toward the next page.
+          child: !fullScreen && FeaturedPagingScope.maybeOf(context) != null
+              ? TextFieldScrollBoundary(child: editor)
+              : editor,
+        ),
+      );
+    }
     final sendDanmakuButton = slot(
       IconButton(
-        tooltip: '发送弹幕',
-        onPressed: () => unawaited(onOpenComposer(context)),
-        icon: const Icon(Icons.edit_outlined, size: 20),
+        tooltip: composeExpanded ? '收起弹幕输入' : '发送弹幕',
+        onPressed: fullScreen && layout.compact
+            ? onToggleComposer
+            : () => unawaited(onOpenComposer(context)),
+        icon: Icon(
+          composeExpanded ? Icons.keyboard_hide : Icons.edit_outlined,
+          size: 20,
+        ),
       ),
     );
     final qualityAndRate = <Widget>[
-      if (media != null && session.isLive)
+      if (layout.showQuality && media != null && session.isLive)
         slot(
           LiveStreamMenuButton(
             session: session,
@@ -4397,7 +4632,7 @@ class _ControlBar extends StatelessWidget {
           ),
           layout.qualityWidth,
         ),
-      if (media != null && !session.isLive && media.qualities.length > 1)
+      if (layout.showQuality && media != null && !session.isLive)
         slot(
           PopupMenuButton<int>(
             tooltip: '清晰度',
@@ -4433,7 +4668,7 @@ class _ControlBar extends StatelessWidget {
           ),
           layout.qualityWidth,
         ),
-      if (!session.isLive)
+      if (layout.showRate)
         slot(
           _PlayerRateButton(session: session, onMenuChanged: onMenuChanged),
           layout.rateWidth,
@@ -4456,12 +4691,13 @@ class _ControlBar extends StatelessWidget {
       ),
     );
     final secondary = <Widget>[
-      if (layout.inputs.hasEpisodePicker) episodeButton,
-      if (composer != null && !layout.showInlineComposer) sendDanmakuButton,
-      slot(danmakuButton),
+      if (layout.showEpisodes) episodeButton,
+      if (layout.showSend) sendDanmakuButton,
+      if (layout.showDanmaku) slot(danmakuButton),
       ...qualityAndRate,
-      if (session.subtitleTracks.isNotEmpty) slot(subtitleButton),
-      if (session.voiceTracks.isNotEmpty)
+      if (!layout.compact && session.subtitleTracks.isNotEmpty)
+        slot(subtitleButton),
+      if (!layout.compact && session.voiceTracks.isNotEmpty)
         slot(
           PopupMenuButton<String>(
             tooltip: '语音翻译',
@@ -4486,144 +4722,43 @@ class _ControlBar extends StatelessWidget {
             ],
           ),
         ),
-      slot(volumeButton),
+      if (!layout.compact) slot(volumeButton),
     ];
     final trailing = [
       if (overlayToggle case final toggle?) slot(toggle),
       if (infoToggle case final toggle?) slot(toggle),
       slot(fullscreenButton),
     ];
-    if (layout.compact && !fullScreen) {
-      final showNext = layout.inputs.hasNextButton;
-      // Keep sending and toggling danmaku visible beside the complete time
-      // label, even with long durations or enlarged text.
-      final visibleToolCount = composer != null ? 2 : 1;
-      final timeWidth = layout.timeWidth.clamp(
-        0.0,
-        (layout.inputs.width -
-                _ControlsLayout.buttonWidth *
-                    (transport.length +
-                        trailing.length +
-                        (showNext ? 1 : 0) +
-                        visibleToolCount))
-            .clamp(0.0, double.infinity),
-      );
-      return Column(
-        key: const ValueKey('small-window-control-row'),
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // The inline instance retains local widget state while the dialog
-          // shares the player's draft and existing feature send controller.
-          if (composer != null) ExcludeFocus(child: Offstage(child: composer)),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ...transport,
-              if (showNext)
-                slot(_NextButton(session: session, commands: pageCommands)),
-              SizedBox(width: timeWidth, height: 40, child: time),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        if (composer != null) sendDanmakuButton,
-                        slot(danmakuButton),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              ...trailing,
-            ],
-          ),
-        ],
-      );
-    }
-    final showPlayInBar = !session.isLive || session.error != null;
-    final showNext = layout.inputs.hasNextButton;
-    // Keep transport controls at the bottom left even when the editor is open.
-    // On the narrowest layouts, give the time its own line instead of clipping
-    // it or shrinking the buttons' hit targets.
-    final compactButtonCount =
-        2 +
-        trailing.length +
-        (composer != null ? 1 : 0) +
-        (showPlayInBar ? 1 : 0) +
-        (showNext ? 1 : 0) +
-        (session.isLive ? 0 : 2);
-    final timeAboveRow =
-        layout.compact &&
-        layout.inputs.width <
-            compactButtonCount * _ControlsLayout.buttonWidth + layout.timeWidth;
-    final timeSlot = SizedBox(
-      width: layout.timeWidth,
-      height: layout.timeHeight,
-      child: time,
-    );
     final row = Row(
       key: ValueKey(
-        layout.compact ? 'compact-control-row' : 'standard-control-row',
+        layout.compact ? 'small-window-control-row' : 'standard-control-row',
       ),
-      children: layout.compact
-          ? [
-              if (showPlayInBar) ...transport,
-              if (showNext)
-                slot(_NextButton(session: session, commands: pageCommands)),
-              if (!timeAboveRow) timeSlot,
-              Expanded(
-                child: _ScrollablePlayerTools(
-                  children: [
-                    if (layout.inputs.hasEpisodePicker) episodeButton,
-                    ...qualityAndRate,
-                  ],
+      children: [
+        ...transport,
+        if (layout.showStep && layout.inputs.hasNextButton)
+          slot(_NextButton(session: session, commands: pageCommands)),
+        slot(time, layout.timeWidth),
+        if (composer != null && layout.showInlineComposer) ...[
+          const SizedBox(width: _ControlsLayout.gap),
+          Expanded(
+            child: Center(
+              heightFactor: 1,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: layout.composerMinWidth,
+                  maxWidth: math.max(420.0, layout.composerMinWidth),
                 ),
+                child: composer,
               ),
-              slot(danmakuButton),
-              if (composer != null)
-                slot(
-                  IconButton(
-                    tooltip: composeExpanded ? '收起弹幕输入' : '发送弹幕',
-                    onPressed: onToggleComposer,
-                    icon: Icon(
-                      composeExpanded
-                          ? Icons.keyboard_hide
-                          : Icons.edit_outlined,
-                      size: 20,
-                    ),
-                  ),
-                ),
-              slot(_moreOptions(context)),
-              ...trailing,
-            ]
-          : [
-              ...transport,
-              if (showNext)
-                slot(_NextButton(session: session, commands: pageCommands)),
-              timeSlot,
-              const SizedBox(width: 12),
-              if (composer != null && layout.showInlineComposer)
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.center,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minWidth: layout.composerMinWidth,
-                        maxWidth: math.max(420.0, layout.composerMinWidth),
-                      ),
-                      child: composer,
-                    ),
-                  ),
-                )
-              else
-                const Spacer(),
-              ...secondary,
-              ...trailing,
-            ],
+            ),
+          ),
+        ] else
+          const Spacer(),
+        ...secondary,
+        ...trailing,
+      ],
     );
-    final showExpandedComposer = layout.compact && composeExpanded;
+    final showExpandedComposer = layout.showSend && composeExpanded;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -4638,213 +4773,15 @@ class _ControlBar extends StatelessWidget {
               ),
             ),
           ),
-        if (timeAboveRow)
-          Align(alignment: Alignment.centerLeft, child: timeSlot),
         row,
       ],
     );
   }
 
-  Widget _moreOptions(BuildContext context) => PopupMenuButton<VoidCallback>(
-    tooltip: '更多播放选项',
-    icon: const Icon(Icons.more_horiz, size: 20),
-    onOpened: () => onMenuChanged(true),
-    onCanceled: () => onMenuChanged(false),
-    onSelected: (action) {
-      onMenuChanged(false);
-      action();
-    },
-    itemBuilder: (_) => [
-      if (menuCapture?.call() case final capture?)
-        PopupMenuItem(value: capture, child: const Text('截取当前画面')),
-      _VolumeSliderEntry<VoidCallback>(session: session),
-      const PopupMenuDivider(),
-      if (!session.isLive)
-        PopupMenuItem(
-          value: () => unawaited(
-            showPlaybackSleepTimerDialog(
-              context,
-              session,
-              onMenuChanged: onMenuChanged,
-            ),
-          ),
-          child: const Row(
-            children: [
-              Icon(Icons.timer_outlined, size: 20),
-              SizedBox(width: 12),
-              Text('定时关闭'),
-            ],
-          ),
-        ),
-      if (session.canListen)
-        PopupMenuItem(
-          value: () => unawaited(session.setAudioOnly(true)),
-          child: const Row(
-            children: [
-              Icon(Icons.headphones_rounded, size: 20),
-              SizedBox(width: 12),
-              Text('听视频'),
-            ],
-          ),
-        ),
-      if ((session.detail?.parts.length ?? 0) > 1)
-        if (pageCommands case final commands?)
-          PopupMenuItem(
-            value: commands.previousPart,
-            child: const Text('上一分 P'),
-          ),
-      for (final (tab, title) in const [
-        (0, '播放配置'),
-        (1, '弹幕配置'),
-        (2, '字幕样式'),
-        (3, '空降助手'),
-      ])
-        if (!(session.isLive && (tab == 1 || tab == 2 || tab == 3)) &&
-            !(session.contentTarget is OfflinePlaybackTarget && tab == 3))
-          PopupMenuItem(
-            value: () => unawaited(onSettings(tab)),
-            child: Text(title),
-          ),
-      if (session.media case final media?) ...[
-        if (session.isLive)
-          PopupMenuItem(
-            value: () => unawaited(
-              showLiveStreamPicker(
-                context,
-                session: session,
-                media: media,
-                onMenuChanged: onMenuChanged,
-              ),
-            ),
-            child: const Text('直播流与线路'),
-          ),
-        if (session.isLive || media.qualities.length > 1)
-          const PopupMenuDivider(),
-        if (session.isLive || media.qualities.length > 1)
-          for (final quality in media.qualities)
-            CheckedPopupMenuItem(
-              checked:
-                  quality == media.quality &&
-                  (!session.isLive || session.requestedQuality != 0),
-              value: () {
-                if (session.media == media) {
-                  unawaited(session.changeQuality(quality));
-                }
-              },
-              child: Text(
-                '清晰度 ${media.qualityLabels[quality] ?? playbackQualityLabel(quality)}',
-              ),
-            ),
-        if (!session.isLive && media.audioTracks.isNotEmpty) ...[
-          const PopupMenuDivider(),
-          for (final option in media.audioTracks)
-            CheckedPopupMenuItem(
-              checked: option.quality == media.audioQuality,
-              value: () {
-                if (session.media == media) {
-                  unawaited(session.changeAudioQuality(option.quality));
-                }
-              },
-              child: Text('音质 ${playbackAudioQualityLabel(option.quality)}'),
-            ),
-        ],
-        if (session.isLive) ...[
-          CheckedPopupMenuItem(
-            checked: session.requestedQuality == 0,
-            value: () {
-              if (session.media == media) unawaited(session.changeQuality(0));
-            },
-            child: const Text('清晰度 自动'),
-          ),
-          const PopupMenuDivider(),
-          for (var line = 0; line < media.video.urls.length; line++)
-            CheckedPopupMenuItem(
-              checked: line == session.liveLine,
-              value: () {
-                if (session.media == media) {
-                  unawaited(session.changeLiveLine(line));
-                }
-              },
-              child: Text('直播线路 ${liveLineLabel(line)}'),
-            ),
-        ],
-      ],
-      if (session.subtitleTracks.isNotEmpty) ...[
-        const PopupMenuDivider(),
-        CheckedPopupMenuItem(
-          value: () => unawaited(session.selectSubtitle(-1)),
-          checked: session.selectedSubtitle == -1,
-          child: const Text('关闭字幕'),
-        ),
-        for (var i = 0; i < session.subtitleTracks.length; i++)
-          CheckedPopupMenuItem(
-            value: () => unawaited(session.selectSubtitle(i)),
-            checked: session.selectedSubtitle == i,
-            child: Text(playbackSubtitleLabel(session.subtitleTracks[i])),
-          ),
-      ],
-      if (session.voiceTracks.isNotEmpty) ...[
-        const PopupMenuDivider(),
-        for (final voice in _voices)
-          CheckedPopupMenuItem(
-            value: () => unawaited(session.changeVoice(voice)),
-            checked: voice.key == session.selectedVoice.key,
-            child: Text('语音 ${playbackVoiceLabel(voice)}'),
-          ),
-      ],
-    ],
-  );
-
   List<PlaybackVoice> get _voices => [
     const PlaybackVoice.original(),
     ...session.voiceTracks,
   ];
-}
-
-class _ScrollablePlayerTools extends StatefulWidget {
-  const _ScrollablePlayerTools({
-    required this.children,
-    this.padding = const EdgeInsets.only(bottom: 4),
-  });
-  final EdgeInsets padding;
-  final List<Widget> children;
-
-  @override
-  State<_ScrollablePlayerTools> createState() => _ScrollablePlayerToolsState();
-}
-
-class _ScrollablePlayerToolsState extends State<_ScrollablePlayerTools> {
-  final _scroll = ScrollController();
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) => Scrollbar(
-      controller: _scroll,
-      thumbVisibility: true,
-      child: ScrollConfiguration(
-        behavior: const SmoothScrollBehavior(horizontalMouseWheel: true),
-        child: SingleChildScrollView(
-          key: const ValueKey('small-window-tools'),
-          controller: _scroll,
-          scrollDirection: Axis.horizontal,
-          padding: widget.padding,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minWidth: constraints.maxWidth),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: widget.children,
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
 }
 
 class _VolumeSliderEntry<T> extends PopupMenuEntry<T> {
@@ -4965,43 +4902,71 @@ class _ControlsLayout {
         );
       }
     }
-    timeWidth = timeSize.width.ceilToDouble() + 2;
-    timeHeight = timeSize.height.ceilToDouble();
+    final measuredTime = timeSize.width.ceilToDouble() + 2;
     qualityWidth = switch (inputs.qualityLabel) {
       final label? => textWidth(label, 12) + 16,
       null => 0,
     };
     composerMinWidth = 200 * inputs.textScaler.scale(12) / 12;
     rateWidth = inputs.isLive ? 0 : textWidth('3.0x', 12) + 16;
+
+    // Reserve play, fullscreen and the page-specific trailing buttons first.
+    // Fullscreen changes what those buttons do, not what fits beside them.
+    final fixed =
+        2 + (inputs.hasInfoToggle ? 1 : 0) + (inputs.hasOverlayToggle ? 1 : 0);
+    final free = math.max(0.0, inputs.width - fixed * buttonWidth);
     final controlsWidth =
         buttonWidth *
-            (4 +
-                (inputs.hasInfoToggle ? 1 : 0) +
-                (inputs.hasOverlayToggle ? 1 : 0) +
-                (inputs.isLive ? 1 : 0) +
-                (inputs.hasNextButton ? 1 : 0) +
+            (2 + // Danmaku and volume.
+                (inputs.isLive || inputs.hasNextButton ? 1 : 0) +
                 (inputs.hasEpisodePicker ? 1 : 0) +
                 (inputs.hasSubtitles ? 1 : 0) +
                 (inputs.hasVoices ? 1 : 0)) +
-        timeWidth +
+        measuredTime +
         qualityWidth +
         rateWidth +
-        12;
+        gap;
     showInlineComposer =
-        inputs.hasComposer && inputs.width >= controlsWidth + composerMinWidth;
+        inputs.hasComposer && free >= controlsWidth + composerMinWidth;
     compact =
-        inputs.width <
+        free <
         controlsWidth +
             (inputs.hasComposer && !showInlineComposer ? buttonWidth : 0);
+
+    // Only compress the clock for primary controls. Optional labels must
+    // fit at their measured widths, including padding, or stay in More.
+    final minTime = math.min(measuredTime, 48.0);
+    var room = free - minTime;
+    bool take(double width) {
+      if (width > room) return false;
+      room -= width;
+      return true;
+    }
+
+    showStep = (inputs.isLive || inputs.hasNextButton) && take(buttonWidth);
+    showDanmaku = take(buttonWidth);
+    showSend = inputs.hasComposer && !showInlineComposer && take(buttonWidth);
+    timeWidth = math.min(measuredTime, room + minTime);
+    room -= timeWidth - minTime + gap;
+    showEpisodes = inputs.hasEpisodePicker && take(buttonWidth);
+    showQuality = inputs.qualityLabel != null && take(qualityWidth);
+    showRate =
+        !inputs.isLive &&
+        (inputs.qualityLabel == null || showQuality) &&
+        take(rateWidth);
   }
   final _ControlsLayoutInputs inputs;
   static const buttonWidth = 40.0;
-  late final double timeWidth,
-      timeHeight,
-      qualityWidth,
-      rateWidth,
-      composerMinWidth;
-  late final bool compact, showInlineComposer;
+  static const gap = 12.0;
+  late final double timeWidth, qualityWidth, rateWidth, composerMinWidth;
+  late final bool compact,
+      showInlineComposer,
+      showStep,
+      showDanmaku,
+      showSend,
+      showEpisodes,
+      showQuality,
+      showRate;
 }
 
 class _NextButton extends StatelessWidget {
@@ -5030,12 +4995,10 @@ class _PlayButton extends StatelessWidget {
     required this.snapshot,
     required this.onFocus,
     required this.shortcuts,
-    this.prominent = false,
   });
   final PlaybackSession session;
   final PlaybackSnapshot snapshot;
   final VoidCallback onFocus;
-  final bool prominent;
   final ShortcutSettings shortcuts;
   @override
   Widget build(BuildContext context) => IconButton(
@@ -5044,7 +5007,6 @@ class _PlayButton extends StatelessWidget {
         : snapshot.desiredPlaying
         ? shortcutHint(shortcuts, ShortcutAction.playPause, '暂停')
         : shortcutHint(shortcuts, ShortcutAction.playPause, '播放'),
-    style: prominent ? _prominentTransportButtonStyle : null,
     onPressed: () {
       onFocus();
       unawaited(
@@ -5058,33 +5020,22 @@ class _PlayButton extends StatelessWidget {
           ? BiliIcons.pause
           : BiliIcons.play,
       color: Colors.white,
-      size: prominent ? 32 : 20,
+      size: 20,
     ),
   );
 }
 
-const _prominentTransportButtonStyle = ButtonStyle(
-  backgroundColor: WidgetStatePropertyAll(Colors.black38),
-  minimumSize: WidgetStatePropertyAll(Size(56, 56)),
-);
-
 class _LiveReloadButton extends StatelessWidget {
-  const _LiveReloadButton({
-    required this.session,
-    required this.onFocus,
-    this.prominent = false,
-  });
+  const _LiveReloadButton({required this.session, required this.onFocus});
 
   final PlaybackSession session;
   final VoidCallback onFocus;
-  final bool prominent;
 
   @override
   Widget build(BuildContext context) {
     final enabled = !session.isResolving && session.media != null;
     return IconButton(
       tooltip: '重新加载直播',
-      style: prominent ? _prominentTransportButtonStyle : null,
       onPressed: enabled
           ? () {
               if (session.isResolving) return;
@@ -5095,7 +5046,7 @@ class _LiveReloadButton extends StatelessWidget {
       icon: Icon(
         Icons.refresh,
         color: enabled ? Colors.white : Colors.white38,
-        size: prominent ? 32 : 20,
+        size: 20,
       ),
     );
   }
@@ -5224,16 +5175,19 @@ class _PlayerRateButton extends StatelessWidget {
 }
 
 class _PlayerTopBar extends StatelessWidget {
-  final Widget Function(List<Widget>, List<Widget>, Widget)? mobileBuilder;
+  final Widget Function(Widget) wrapInformation;
+  final Widget Function(List<Widget>, List<Widget>, Widget?, Widget, bool)?
+  mobileBuilder;
   const _PlayerTopBar({
+    required this.wrapInformation,
     this.mobileBuilder,
     required this.navigation,
     required this.onCast,
     required this.workspaceNavigationOverride,
     required this.onRestoreFeaturedBottomNavigation,
     required this.onOpenDetails,
-    required this.smallWindow,
-    required this.showSleepTimer,
+    required this.compact,
+    required this.availableWidth,
     required this.onMenuChanged,
     required this.onMore,
     required this.fullScreen,
@@ -5247,10 +5201,11 @@ class _PlayerTopBar extends StatelessWidget {
   final bool? workspaceNavigationOverride;
   final VoidCallback? onRestoreFeaturedBottomNavigation;
   final VoidCallback? onOpenDetails;
-  final bool smallWindow;
-  final bool showSleepTimer;
+  final bool compact;
+  final double availableWidth;
   final ValueChanged<bool> onMenuChanged;
-  final VoidCallback onMore, onCast;
+  final ValueChanged<List<PlayerMoreAction>> onMore;
+  final VoidCallback onCast;
   final bool fullScreen;
   final VoidCallback onExitFullScreen;
   final ValueChanged<VoidCallback> onNavigate;
@@ -5286,11 +5241,13 @@ class _PlayerTopBar extends StatelessWidget {
   );
 
   @override
-  Widget build(
-    BuildContext context,
-  ) => ValueListenableBuilder<PlaybackNavigation?>(
-    valueListenable: navigation,
-    builder: (context, actions, _) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      navigation,
+      ?MiniPlayerActions.maybeOf(context)?.window.alwaysOnTop,
+    ]),
+    builder: (context, _) {
+      final actions = navigation.value;
       final showNavigation =
           actions != null &&
           (workspaceNavigationOverride ?? actions.showInPlayer);
@@ -5317,25 +5274,54 @@ class _PlayerTopBar extends StatelessWidget {
             () => onNavigate(openDetails),
           ),
       ];
-      final buttons = <Widget>[
-        if (MiniPlayerActions.maybeOf(context) case final mini?
-            when mini.enabled)
-          _action(
-            mini.label,
-            Icons.picture_in_picture_alt_rounded,
-            mini.onEnter,
-          ),
-        if (MiniPlayerActions.maybeOf(context) case final mini?
-            when mini.window.hasDesktopWindow)
-          ValueListenableBuilder<bool>(
-            valueListenable: mini.window.alwaysOnTop,
-            builder: (context, pinned, _) => _action(
-              pinned ? '取消置顶' : '置顶',
-              pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-              () => unawaited(mini.window.setAlwaysOnTop(!pinned)),
+      final close = switch (actions?.onClose) {
+        final callback? when !fullScreen => _action(
+          '关闭播放',
+          Icons.close,
+          () => onNavigate(callback),
+        ),
+        _ => null,
+      };
+      final mini = MiniPlayerActions.maybeOf(context);
+      final pinned = mini?.window.alwaysOnTop.value ?? false;
+      final tools = <PlayerMoreAction>[
+        if (mini != null && mini.window.hasDesktopWindow)
+          (
+            pinned ? '取消置顶' : '置顶',
+            pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+            () => unawaited(
+              mini.window.setAlwaysOnTop(!mini.window.alwaysOnTop.value),
             ),
           ),
-        if (showSleepTimer && !session.isLive)
+        if (mini != null && mini.enabled)
+          (mini.label, Icons.picture_in_picture_alt_rounded, mini.onEnter),
+        if (castRequestFor(session) != null) ('投屏', Icons.cast_rounded, onCast),
+        if (session.canListen)
+          (
+            '听视频',
+            Icons.headphones_rounded,
+            () => unawaited(session.setAudioOnly(true)),
+          ),
+      ];
+      // Keep navigation and More reachable even when the top row runs out
+      // of space. A short mobile viewport may also need More for screenshots.
+      final slots =
+          ((availableWidth - 6) / _ControlsLayout.buttonWidth).floor() -
+          leading.length -
+          (close == null ? 0 : 1);
+      final extras = session.isLive ? 1 : 3; // Timer, danmaku and subtitles.
+      final needsMore =
+          compact ||
+          slots < tools.length + extras + 1 + (mobileBuilder == null ? 0 : 1);
+      final available = slots - (needsMore ? 1 : 0);
+      final overflow = (tools.length + 1 - available).clamp(0, tools.length);
+      final more = _action(
+        '更多播放选项',
+        Icons.more_horiz,
+        () => onMore(tools.take(overflow).toList()),
+      );
+      final buttons = <Widget>[
+        if (!needsMore && !session.isLive)
           SizedBox(
             width: _ControlsLayout.buttonWidth,
             height: 40,
@@ -5346,37 +5332,19 @@ class _PlayerTopBar extends StatelessWidget {
               onMenuChanged: onMenuChanged,
             ),
           ),
-        if (castRequestFor(session) != null)
-          _action('投屏', Icons.cast_rounded, onCast),
-        if (session.canListen)
-          _action(
-            '听视频',
-            Icons.headphones_rounded,
-            () => unawaited(session.setAudioOnly(true)),
-          ),
-        if (!smallWindow)
+        for (final (label, icon, action) in tools.skip(overflow))
+          _action(label, icon, action),
+        if (!needsMore)
           _action('弹幕配置', Icons.tune, () => unawaited(onSettings(1))),
-        if (!smallWindow && !session.isLive)
+        if (!needsMore && !session.isLive)
           _action('字幕样式', Icons.text_fields, () => unawaited(onSettings(2))),
-        _action('播放配置', BiliIcons.settings, () => unawaited(onSettings(0))),
-        if (smallWindow && mobileBuilder == null)
-          _action('更多播放选项', Icons.more_horiz, onMore),
+        if (available > 0)
+          _action('播放配置', BiliIcons.settings, () => unawaited(onSettings(0))),
       ];
       if (mobileBuilder case final buildMobile?) {
-        return buildMobile(
-          leading,
-          buttons,
-          _action('更多播放选项', Icons.more_horiz, onMore),
-        );
+        return buildMobile(leading, buttons, close, more, needsMore);
       }
-      return Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Colors.black54, Colors.transparent],
-          ),
-        ),
+      final content = Container(
         padding: const EdgeInsetsDirectional.only(top: 2, end: 6, bottom: 2),
         constraints: const BoxConstraints(minHeight: 52),
         child: SafeArea(
@@ -5384,45 +5352,54 @@ class _PlayerTopBar extends StatelessWidget {
           left: fullScreen,
           right: fullScreen,
           bottom: false,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final navigationWidth =
-                  leading.length * _ControlsLayout.buttonWidth;
-              final toolsWidth = (constraints.maxWidth - navigationWidth).clamp(
-                0.0,
-                buttons.length * _ControlsLayout.buttonWidth,
-              );
-              return Row(
-                children: [
-                  ...leading,
-                  if (viewers != null)
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Text(
-                          '$viewers 人正在看',
-                          key: const ValueKey('player-online-viewers'),
-                          textAlign: TextAlign.end,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12,
-                          ),
+          child: Row(
+            children: [
+              ...leading,
+              if (viewers != null)
+                Expanded(
+                  child: IgnorePointer(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        '$viewers 人正在看',
+                        key: const ValueKey('player-online-viewers'),
+                        textAlign: TextAlign.end,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
                         ),
                       ),
-                    )
-                  else
-                    const Spacer(),
-                  SizedBox(
-                    width: toolsWidth,
-                    child: _ScrollablePlayerTools(children: buttons),
+                    ),
                   ),
-                ],
-              );
-            },
+                )
+              else
+                const Spacer(),
+              ...buttons,
+              ?close,
+              if (needsMore) more,
+            ],
           ),
         ),
+      );
+      return Stack(
+        children: [
+          Positioned.fill(
+            child: wrapInformation(
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.black54, Colors.transparent],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          content,
+        ],
       );
     },
   );

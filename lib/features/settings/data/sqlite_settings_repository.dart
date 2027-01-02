@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../../domain/playback_rates.dart';
 
+import '../../../domain/content_filter.dart';
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
 
@@ -36,7 +37,7 @@ VideoContinuation? _readVideoContinuation(Object? value) {
 }
 
 class SqliteSettingsRepository
-    implements SettingsRepository, QuickSetupRepository {
+    implements SettingsRepository, QuickSetupRepository, FontMigrationStore {
   static const _quickSetupKey = 'onboarding.quickSetup.v1';
 
   @override
@@ -62,9 +63,24 @@ class SqliteSettingsRepository
   });
 
   static const _snapshotKey = 'preferences.v1';
-  static const _snapshotVersion = 93;
+  static const _snapshotVersion = 108;
+  static const _firstNeutralThemeVersion = 97;
   static const _firstMobileQualityVersion = 87;
-  static const _firstDouyinSnapshotVersion = 62;
+  static const _fontMigrationKey = 'onboarding.removedHarmonyOsSans.v1';
+
+  @override
+  Future<Set<MigratedFont>> pendingFontMigration() async {
+    final names = await database.readSetting(_fontMigrationKey);
+    if (names == null || names.isEmpty) return const {};
+    final pending = names.split(',');
+    return MigratedFont.values
+        .where((font) => pending.contains(font.name))
+        .toSet();
+  }
+
+  @override
+  Future<void> markFontMigrationShown() =>
+      database.writeSetting(_fontMigrationKey, '');
 
   SqliteSettingsRepository(
     this.database, {
@@ -147,8 +163,12 @@ class SqliteSettingsRepository
       return value is List ? value.whereType<String>().toList() : fallback;
     }
 
-    // Seed both mobile preferences before any migration advances the version.
     final version = integer('schemaVersion', 0);
+    if (version < _firstNeutralThemeVersion &&
+        decoded['theme'] == 'darkAmoled') {
+      decoded['theme'] = AppThemePreference.darkNeutral.name;
+    }
+    // Seed both mobile preferences before any migration advances the version.
     if (version < _firstMobileQualityVersion) {
       if (decoded['preferredQuality'] case final int quality) {
         decoded['preferredMobileQuality'] ??= quality;
@@ -160,13 +180,24 @@ class SqliteSettingsRepository
             : live;
       }
     }
-    // Version 62 was the first snapshot version exclusive to builds with
-    // Douyin Sans. Keep HarmonyOS Sans choices saved by those builds.
-    if (version < _firstDouyinSnapshotVersion &&
-        decoded['font'] == AppFontPreference.harmonyOsSans.name) {
-      decoded['font'] = AppFontPreference.douyinSans.name;
-      decoded['schemaVersion'] = _snapshotVersion;
+    // Match only the removed bundled option, never an installed family name.
+    const fontFields = {
+      'font': MigratedFont.interface,
+      'danmakuFont': MigratedFont.danmaku,
+      'subtitleFont': MigratedFont.subtitle,
+    };
+    final migrated = <String>[];
+    for (final field in fontFields.entries) {
+      if (decoded[field.key] != 'harmonyOsSans') continue;
+      decoded[field.key] = AppFontPreference.douyinSans.name;
+      migrated.add(field.value.name);
+    }
+    if (migrated.isNotEmpty) {
+      if (version < _snapshotVersion) {
+        decoded['schemaVersion'] = _snapshotVersion;
+      }
       await database.writeSetting(_snapshotKey, jsonEncode(decoded));
+      await database.writeSetting(_fontMigrationKey, migrated.join(','));
     }
 
     final danmakuArea = number('danmakuArea', defaultDanmakuArea);
@@ -179,6 +210,8 @@ class SqliteSettingsRepository
       _ => null,
     };
     return AppSettings(
+      commentFilter: ContentFilter.fromJson(decoded['commentFilter']),
+      dynamicFilter: ContentFilter.fromJson(decoded['dynamicFilter']),
       recommendations: RecommendationSettings.fromJson(
         decoded['recommendations'],
         defaultSource: defaultRecommendationSource,
@@ -222,11 +255,19 @@ class SqliteSettingsRepository
               .where((item) => item.name == decoded['navigationBarMode'])
               .firstOrNull ??
           NavigationBarMode.automatic,
-      showFeaturedNavigation: boolean('showFeaturedNavigation', true),
+      hiddenHomeTabs: switch (decoded['hiddenHomeTabs']) {
+        final List<Object?> names => {
+          for (final tab in HomeTab.optional)
+            if (names.contains(tab.name)) tab,
+        },
+        _ => {if (!boolean('showFeaturedNavigation', true)) HomeTab.featured},
+      },
+      homeTabOrder: HomeTabOrder.fromJson(decoded['homeTabOrder']),
       showSidebarInPlaybackTabs: boolean('showSidebarInPlaybackTabs', false),
       fullTextTooltips: boolean('fullTextTooltips', defaultFullTextTooltips),
       sidebarCollapsed: boolean('sidebarCollapsed', false),
       predictiveBackEnabled: boolean('predictiveBackEnabled', true),
+      recognizeClipboardLinks: boolean('recognizeClipboardLinks', true),
       transitionAnimations: boolean('transitionAnimations', true),
       responsiveLayout: _responsiveLayout(decoded['responsiveLayout']),
       defaultDynamicTab:
@@ -286,12 +327,18 @@ class SqliteSettingsRepository
               .where((item) => item.name == decoded['orientation'])
               .firstOrNull ??
           defaultOrientation,
+      fullScreenDirection:
+          FullScreenDirection.values
+              .where((item) => item.name == decoded['fullScreenDirection'])
+              .firstOrNull ??
+          FullScreenDirection.automatic,
       appIcon:
           AppIconPreference.values
               .where((item) => item.name == decoded['appIcon'])
               .firstOrNull ??
           AppIconPreference.bilisail,
       danmakuEnabled: boolean('danmakuEnabled', true),
+      keepLiveSuperChats: boolean('keepLiveSuperChats', false),
       danmakuShowVip: boolean('danmakuShowVip', true),
       danmakuOpacity: number('danmakuOpacity', 0.8),
       danmakuSendStyle: (
@@ -313,6 +360,7 @@ class SqliteSettingsRepository
       featuredAutoPlay: boolean('featuredAutoPlay', true),
       featuredAutoAdvance: boolean('featuredAutoAdvance', false),
       backgroundPlayback: boolean('backgroundPlayback', true),
+      windowsMediaControls: boolean('windowsMediaControls', true),
       mobileMiniPlayerMode:
           MobileMiniPlayerMode.values
               .where((mode) => mode.name == decoded['mobileMiniPlayerMode'])
@@ -365,6 +413,11 @@ class SqliteSettingsRepository
               .where((item) => item.name == decoded['playerDoubleTapAction'])
               .firstOrNull ??
           defaultPlayerDoubleTapAction,
+      featuredOverlayMode:
+          FeaturedOverlayMode.values
+              .where((mode) => mode.name == decoded['featuredOverlayMode'])
+              .firstOrNull ??
+          defaults.featuredOverlayMode,
       featuredOverlayBackgroundOpacity: number(
         'featuredOverlayBackgroundOpacity',
         defaults.featuredOverlayBackgroundOpacity,
@@ -401,6 +454,13 @@ class SqliteSettingsRepository
               .where((item) => item.name == decoded['mediaCdn'])
               .firstOrNull ??
           MediaCdnPreference.automatic,
+      superResolution:
+          SuperResolution.values
+              .where((item) => item.name == decoded['superResolution'])
+              .firstOrNull ??
+          SuperResolution.off,
+      animeOnlySuperResolution: boolean('animeOnlySuperResolution', true),
+      frameInterpolation: boolean('frameInterpolation', false),
       videoDecoding:
           VideoDecodingPreference.values
               .where((item) => item.name == decoded['videoDecoding'])
@@ -418,11 +478,15 @@ class SqliteSettingsRepository
               .firstOrNull ??
           PlaybackBackendPreference.mediaKit,
       androidAudioOutput: _androidAudioOutput(decoded),
+      nativeVideoLayer: boolean(
+        'nativeVideoLayer',
+        AppSettings.defaultNativeVideoLayer,
+      ),
       androidVideoOutput:
           AndroidVideoOutputPreference.values
               .where((item) => item.name == decoded['androidVideoOutput'])
               .firstOrNull ??
-          AndroidVideoOutputPreference.renderedTexture,
+          AppSettings.defaultAndroidVideoOutput,
       playbackCache: (
         videoForwardMiB: integer(
           'videoForwardCacheMiB',
@@ -481,6 +545,7 @@ class SqliteSettingsRepository
               .where((v) => v.name == decoded['danmakuStyle'])
               .firstOrNull ??
           DanmakuStylePreference.shadow,
+      danmakuInteractionEnabled: boolean('danmakuInteractionEnabled', false),
       danmakuMergeDuplicates: boolean('danmakuMergeDuplicates', false),
       danmakuBlockColored: boolean('danmakuBlockColored', false),
       danmakuMinimumWeight: number('danmakuMinimumWeight', 0).isFinite
@@ -492,7 +557,14 @@ class SqliteSettingsRepository
             : 0,
       ),
       danmakuBlockedWords: strings('danmakuBlockedWords', const []),
-      subtitlesEnabled: boolean('subtitlesEnabled', false),
+      subtitlePreference:
+          !decoded.containsKey('subtitlePreference') &&
+              boolean('subtitlesEnabled', false)
+          ? SubtitlePreference.preferNonAi
+          : SubtitlePreference.values
+                    .where((p) => p.name == decoded['subtitlePreference'])
+                    .firstOrNull ??
+                defaults.subtitlePreference,
       subtitleFont:
           SubtitleFontPreference.values
               .where((font) => font.name == decoded['subtitleFont'])
@@ -536,8 +608,11 @@ class SqliteSettingsRepository
         'schemaVersion': _snapshotVersion,
         'appIcon': value.appIcon.name,
         'recommendations': value.recommendations.toJson(),
+        'commentFilter': value.commentFilter.toJson(),
+        'dynamicFilter': value.dynamicFilter.toJson(),
         'navigationBarMode': value.navigationBarMode.name,
-        'showFeaturedNavigation': value.showFeaturedNavigation,
+        'hiddenHomeTabs': [for (final tab in value.hiddenHomeTabs) tab.name],
+        'homeTabOrder': value.homeTabOrder.toJson(),
         'showSidebarInPlaybackTabs': value.showSidebarInPlaybackTabs,
         'fullTextTooltips': value.fullTextTooltips,
         'sidebarStyle': value.sidebarStyle.name,
@@ -575,6 +650,7 @@ class SqliteSettingsRepository
         'tvResourceMode': value.tvResourceMode.name,
         'tvSafeInsetPercent': value.tvSafeInsetPercent,
         'predictiveBackEnabled': value.predictiveBackEnabled,
+        'recognizeClipboardLinks': value.recognizeClipboardLinks,
         'transitionAnimations': value.transitionAnimations,
         'closeTabOnMiddleClick': value.closeTabOnMiddleClick,
         'closeTabOnRightClick': value.closeTabOnRightClick,
@@ -593,11 +669,13 @@ class SqliteSettingsRepository
         'shortcuts': value.shortcuts.toJson(),
         'theme': value.theme.name,
         'orientation': value.orientation.name,
+        'fullScreenDirection': value.fullScreenDirection.name,
         'font': value.font.name,
         'interfaceScalePercent': value.interfaceScale.percent,
         'systemFontFamily': value.systemFontFamily,
         'danmakuSystemFontFamily': value.danmakuSystemFontFamily,
         'danmakuEnabled': value.danmakuEnabled,
+        'keepLiveSuperChats': value.keepLiveSuperChats,
         'danmakuOpacity': value.danmakuOpacity,
         'danmakuSendMode': value.danmakuSendStyle.mode,
         'danmakuSendColor': value.danmakuSendStyle.color,
@@ -609,6 +687,7 @@ class SqliteSettingsRepository
         'featuredAutoPlay': value.featuredAutoPlay,
         'featuredAutoAdvance': value.featuredAutoAdvance,
         'backgroundPlayback': value.backgroundPlayback,
+        'windowsMediaControls': value.windowsMediaControls,
         'mobileMiniPlayerMode': value.mobileMiniPlayerMode.name,
         'autoMiniPlayerOnBack': value.autoMiniPlayerOnBack,
         'allowAudioMixing': value.allowAudioMixing,
@@ -635,6 +714,7 @@ class SqliteSettingsRepository
         'highEnergyProgressEnabled': value.highEnergyProgressEnabled,
         'playerControlsMode': value.playerControlsMode.name,
         'playerDoubleTapAction': value.playerDoubleTapAction.name,
+        'featuredOverlayMode': value.featuredOverlayMode.name,
         'featuredOverlayBackgroundOpacity':
             value.featuredOverlayBackgroundOpacity,
         'preferredQuality': value.preferredQuality,
@@ -646,11 +726,15 @@ class SqliteSettingsRepository
         'preferredVideoCodec': value.preferredVideoCodec.name,
         'mediaCdn': value.mediaCdn.name,
         'directedTrafficEnabled': value.directedTrafficEnabled,
+        'superResolution': value.superResolution.name,
+        'animeOnlySuperResolution': value.animeOnlySuperResolution,
+        'frameInterpolation': value.frameInterpolation,
         'videoDecoding': value.videoDecoding.name,
         'windowsHdrSwitch': value.windowsHdrSwitch.name,
         'androidAudioDriver': value.androidAudioOutput.driver.name,
         'androidAudioPerformanceMode': value.androidAudioOutput.mode.name,
         'androidVideoOutput': value.androidVideoOutput.name,
+        'nativeVideoLayer': value.nativeVideoLayer,
         'videoForwardCacheMiB': value.playbackCache.videoForwardMiB,
         'videoBackwardCacheMiB': value.playbackCache.videoBackwardMiB,
         'liveForwardCacheMiB': value.playbackCache.liveForwardMiB,
@@ -673,12 +757,13 @@ class SqliteSettingsRepository
         'danmakuFont': value.danmakuFont.name,
         'danmakuBold': value.danmakuBold,
         'danmakuStyle': value.danmakuStyle.name,
+        'danmakuInteractionEnabled': value.danmakuInteractionEnabled,
         'danmakuMergeDuplicates': value.danmakuMergeDuplicates,
         'danmakuBlockColored': value.danmakuBlockColored,
         'danmakuMinimumWeight': value.danmakuMinimumWeight,
         'danmakuOffsetMs': value.danmakuOffset.inMilliseconds,
         'danmakuBlockedWords': value.danmakuBlockedWords,
-        'subtitlesEnabled': value.subtitlesEnabled,
+        'subtitlePreference': value.subtitlePreference.name,
         'subtitleFont': value.subtitleFont.name,
         'subtitleSystemFontFamily': value.subtitleSystemFontFamily,
         'subtitleFontScale': value.subtitleFontScale,

@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
-import 'mobile_screen_wake_lock.dart';
+import '../video_enhancements.dart';
+import 'video_screen_wake_lock.dart';
 import 'player_contract.dart';
 import 'video_composition.dart';
 import 'video_output.dart';
@@ -15,6 +16,7 @@ final class VideoSurface extends StatefulWidget {
     this.paintScale = 1,
     this.keepScreenOn = false,
     this.autoSwitchSystemHdr = false,
+    this.enhancements = noVideoEnhancements,
   }) : output = null,
        assert(paintScale > 0 && paintScale < double.infinity);
 
@@ -22,6 +24,7 @@ final class VideoSurface extends StatefulWidget {
     super.key,
     required VideoOutput this.output,
     this.autoSwitchSystemHdr = false,
+    this.enhancements = noVideoEnhancements,
     this.paintScale = 1,
   }) : engine = null,
        keepScreenOn = false,
@@ -37,6 +40,7 @@ final class VideoSurface extends StatefulWidget {
   /// Keeps Android and iOS awake while this foreground video is playing.
   final bool keepScreenOn;
   final bool autoSwitchSystemHdr;
+  final VideoEnhancements enhancements;
 
   @override
   State<VideoSurface> createState() => _VideoSurfaceState();
@@ -61,6 +65,7 @@ final class _VideoSurfaceState extends State<VideoSurface> {
     _output = _resolve(widget);
     _output?.attach(_owner);
     _syncHdr();
+    _syncEnhancements();
     _watchWakeLock();
   }
 
@@ -76,6 +81,9 @@ final class _VideoSurfaceState extends State<VideoSurface> {
       _lastLayout = null;
       _output?.attach(_owner);
     }
+    if (outputChanged || oldWidget.enhancements != widget.enhancements) {
+      _syncEnhancements();
+    }
     if (outputChanged ||
         oldWidget.autoSwitchSystemHdr != widget.autoSwitchSystemHdr) {
       _syncHdr();
@@ -84,6 +92,12 @@ final class _VideoSurfaceState extends State<VideoSurface> {
         !identical(oldWidget.engine, widget.engine) ||
         outputChanged) {
       _watchWakeLock();
+    }
+  }
+
+  void _syncEnhancements() {
+    if (_output case EnhancedVideoOutput output) {
+      output.setEnhancements(_owner, widget.enhancements);
     }
   }
 
@@ -97,7 +111,7 @@ final class _VideoSurfaceState extends State<VideoSurface> {
     _stopWatchingWakeLock();
     final engine = widget.engine;
     if (!widget.keepScreenOn ||
-        !MobileScreenWakeLock.isSupported ||
+        !VideoScreenWakeLock.managedBySurface ||
         engine == null ||
         _output == null) {
       return;
@@ -113,7 +127,7 @@ final class _VideoSurfaceState extends State<VideoSurface> {
       PlaybackPhase.buffering => snapshot.desiredPlaying,
       _ => false,
     };
-    MobileScreenWakeLock.instance.update(_owner, playing: playing);
+    VideoScreenWakeLock.instance.update(_owner, playing: playing);
   }
 
   void _stopWatchingWakeLock() {
@@ -121,7 +135,7 @@ final class _VideoSurfaceState extends State<VideoSurface> {
     if (subscription == null) return;
     _wakeLockSubscription = null;
     unawaited(subscription.cancel());
-    MobileScreenWakeLock.instance.update(_owner, playing: false);
+    VideoScreenWakeLock.instance.update(_owner, playing: false);
   }
 
   @override
@@ -143,7 +157,11 @@ final class _VideoSurfaceState extends State<VideoSurface> {
           height.isFinite &&
           width > 0 &&
           height > 0) {
-        final dpr = View.of(context).devicePixelRatio;
+        // The host may scale its whole interface, including the player.
+        // Size the render target for the pixels the video will actually use.
+        final dpr =
+            MediaQuery.maybeDevicePixelRatioOf(context) ??
+            View.of(context).devicePixelRatio;
         final layout = (width: width, height: height, dpr: dpr);
         if (layout != _lastLayout) {
           _lastLayout = layout;

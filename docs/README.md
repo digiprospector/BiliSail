@@ -49,7 +49,7 @@
 | [历史续播与默认 CDN](validation/resume-startup-cdn-2026-11-14.md) | Windows 历史续播等待、PiliPlus 默认选线对照、自动模式常规 CDN 优先及验证 |
 | [点播预读断流恢复](validation/prefetch-network-recovery-2026-11-14.md) | 缓存仍可播放时的网络恢复探测、提前重开、PiliPlus 对比与受控断流回归 |
 | [响应式布局阈值与播放页样式](validation/responsive-layout-settings-2026-11-14.md) | 卡片与导航阈值、视频／影视／直播分栏宽度、画面下方信息及自动样式切换 |
-| [首次使用与快速设置](validation/quick-setup.md) | 首次和升级引导、六步本地预览、卡片列数阈值、草稿与确认保存 |
+| [首次使用与快速设置](validation/quick-setup.md) | 首次和升级引导、卡片列数与播放页布局预览、草稿与确认保存 |
 | [视频侧栏重建与生命周期](validation/video-sidebar-lifecycle-2026-11-14.md) | 开关局部更新、播放器内容复用、隐藏态 Ticker／可见性边界及回归证据 |
 | [评论区滚动条拖动跳变](validation/comments-scrollbar-drag-2026-11-15.md) | 变高评论总长估算、逐行高度测量、鼠标滑块拖动及懒加载边界 |
 | [评论区滚动生命周期复查](validation/comments-scroll-lifecycle-2026-11-14.md) | 行内表情可见性与请求取消、分页无效调度、手势资源及 500 条列表释放回归 |
@@ -93,6 +93,13 @@
 | [解码与输出设置](validation/gpu-device-settings-2026-11-07.md) | Android 直出入口常驻、后端切换、GPU 选择移除、旧设置兼容与验证边界 |
 | [fvp 直出启动黑屏修复](validation/android-fvp-direct-black-2026-11-07.md) | 空纹理消费误报、原生暂停屏障、连续打开及截图像素回归 |
 | [Android 解码直出与 SurfaceView](validation/android-surface-output-2026-11-07.md) | 两后端纹理直出实验设置、4K60 H.264 约 25 Mbps／3× 实机对照、HC／HCPP 原型与限制 |
+| [Android 独立视频层第一阶段与 HCPP 复测](validation/android-surface-output-2026-12-30.md) | 小米 13 上对照三种 mpv 输出、Skia 与 Impeller、HC 与 HCPP，分开测量视频和弹幕前景呈现、应用 CPU 与整机 GPU |
+| [Android 原生视频底层与透明 Flutter 前景](validation/android-layered-output-2026-12-30.md) | 小米 13 上绕开 PlatformView，对照独立分层、直出纹理和 HC，验证全屏前后画面、弹幕呈现与资源占用 |
+| [Android 独立分层接入实际播放页](validation/android-layered-playback-2026-12-30.md) | 普通构建的可选输出、适用范围、缩放和截图对照，HDR、杜比视界与全景声实机回归 |
+| [Windows、Apple 和 Linux 独立视频层](validation/native-video-layers.md) | 设置、直出条件、回退、实测结果与实体设备验收范围。分平台记录见 [Windows](validation/windows-layered-video.md)、[iOS 和 macOS](validation/apple-layered-video.md)、[Linux](validation/linux-video-layers.md) |
+| [Android HDR 与杜比共用独立分层](validation/android-layered-hdr-2026-12-30.md) | 第三阶段切换显示宿主，对照系统颜色信息、视频层与弹幕前景呈现、应用 CPU 和整机 GPU |
+| [Android 4K60 HDR 三路实测](validation/android-hdr-direct-2026-12-30.md) | 第四阶段对照 mpv 直出、Media3 直出与 gpu-next，检查 HDR10、HLG、色阶、实际呈现和合成开销 |
+| [Android 独立分层 HDR 直出](validation/android-layered-hdr-release-2026-12-30.md) | 第五阶段接入普通构建，验证公开在线 4K60、画质切换、截图色阶和连续播放 |
 | [迷你小窗与置顶](validation/mini-player-2026-11-07.md) | 桌面置顶、尺寸与位置恢复，Android 画中画、移动应用内浮窗，以及 #102 关闭黑屏与 macOS 关闭竞态修复 |
 | [可选 fvp 播放后端](validation/fvp-backend-2026-11-07.md) | 默认 media_kit、设置切换、固定 MDK 资产、分轨与生命周期、实机对照边界 |
 | [Android fvp 原生进程隔离](validation/android-fvp-process-isolation-2026-11-07.md) | 子进程崩溃保留主界面、脱敏诊断、显式重新打开及受控故障验证 |
@@ -239,7 +246,7 @@
 | [播放器与标签保留](validation/player-workspace.md) | UWP 播放页、只读子标签和未关闭页面的生命周期修正 |
 | [多标签并发播放](validation/multi-tab-playback.md) | 标签独立播放器、互斥播放、模式切换与资源释放 |
 | [Windows 播放窗打开性能](validation/dual-playback-open-performance-2026-10-28.md) | 首帧前同步等帧热点、窗口初始尺寸、Profile 前后对照与验收 |
-| [云端进度与续播](validation/cloud-playback-progress.md) | 播放进度上报、本地优先/云端补充、账号和源隔离、Windows 验证边界 |
+| [云端进度与续播](validation/cloud-playback-progress.md) | 取流进度优先、异步补读与本地回退、进度上报、账号和源隔离、Windows 验证边界 |
 | [点播打开优化](validation/playback-startup.md) | CDN 对照、共享准备预算、可取消外部音轨加载和 Windows 竞态验证 |
 | [云端观看历史](validation/cloud-watch-history.md) | 当前账号云列表、游标分页、观看进度与日期、离线验证边界 |
 | [界面控件与设置](validation/ui-controls.md) | 播放配置、头像、动态/直播卡、空降助手和账户交互验证 |
@@ -262,8 +269,8 @@
 | [快捷键体系重构方案](shortcut-system/refactor-design.md) | 设计基线：单一输入入口、完整功能清单、作用域、迁移及实键验收 |
 | [快捷键重构实施记录](shortcut-system/implementation-results.md) | 单入口分发、页面能力、全屏／录制／图片作用域、异步媒体目标及验证边界 |
 | [音量提示与快捷键焦点](validation/keyboard-feedback-focus.md) | 音量百分比、标点键回退、评论焦点与关闭标签 |
-| [设置分类、侧键与字体](validation/settings-tabs-fonts.md) | 设置专属分类、关闭标签快捷键、鼠标侧键录制和默认 HarmonyOS Sans |
-| [内置与系统字体选择](validation/font-selection.md) | 默认抖音美好体、HarmonyOS Sans、Windows/macOS 已安装字体搜索与独立弹幕偏好 |
+| [设置分类、侧键与字体](validation/settings-tabs-fonts.md) | 设置专属分类、关闭标签快捷键、鼠标侧键录制和界面字体 |
+| [内置与系统字体选择](validation/font-selection.md) | 抖音美好体、内置 HarmonyOS Sans 移除与升级提醒、桌面已安装字体搜索和独立弹幕／字幕偏好 |
 | [关于页与应用内更新](validation/app-updates.md) | 每日检查与手动提醒、GitHub 附件选取、镜像下载、完整性校验与各平台安装入口 |
 | [视频编解码设置](validation/video-codec-settings.md) | H.264/HEVC/AV1 偏好、自动/软件解码、SDK 差异与验证边界 |
 | [视频 CDN 设置与测速](validation/video-cdn.md) | 自动／运营商与具体节点、点击展开测速、旧设置兼容、备用与取消 |

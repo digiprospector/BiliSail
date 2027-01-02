@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bili_danmaku/bili_danmaku.dart' show DanmakuOverlay;
 import 'package:bili_player/bili_player.dart'
     show PlaybackPhase, PlaybackPresentationControl, VideoSurface;
 import 'package:bilisail/app/shell.dart';
@@ -18,12 +19,17 @@ import 'package:bilisail/features/comments/application/comments_controller.dart'
 import 'package:bilisail/features/comments/domain/comments_repository.dart';
 import 'package:bilisail/features/feed/application/featured_feed_controller.dart';
 import 'package:bilisail/features/feed/domain/feed_repository.dart';
+import 'package:bilisail/features/playback/application/danmaku_interaction_controller.dart';
 import 'package:bilisail/features/playback/application/featured_prepared_engine.dart';
 import 'package:bilisail/features/playback/application/playback_manager.dart';
 import 'package:bilisail/features/playback/application/playback_session.dart';
+import 'package:bilisail/features/playback/domain/danmaku_interaction.dart';
+import 'package:bilisail/features/playback/domain/playback_repository.dart'
+    show TimedComment;
 import 'package:bilisail/features/playback/presentation/mini_player.dart';
 import 'package:bilisail/features/playback/presentation/playback_panel.dart';
 import 'package:bilisail/features/playback/presentation/playback_timeline_bar.dart';
+import 'package:bilisail/features/settings/application/settings_controller.dart';
 import 'package:bilisail/features/settings/domain/app_settings.dart';
 import 'package:bilisail/features/settings/domain/shortcut_settings.dart';
 import 'package:bilisail/features/video/application/featured_video_preparation.dart';
@@ -35,6 +41,7 @@ import 'package:bilisail/features/video/domain/video_repository.dart';
 import 'package:bilisail/features/video/presentation/featured_video_overlay.dart';
 import 'package:bilisail/features/video/presentation/featured_video_screen.dart';
 import 'package:bilisail/features/video/presentation/video_actions_bar.dart';
+import 'package:bilisail/features/video/presentation/video_danmaku_composer.dart';
 import 'package:bilisail/features/video/presentation/video_screen.dart';
 import 'package:bilisail/shared/ui/comments_panel.dart';
 import 'package:bilisail/shared/ui/app_notice.dart';
@@ -43,6 +50,7 @@ import 'package:bilisail/shared/ui/featured_paging_scope.dart';
 import 'package:bilisail/shared/ui/measured_list_view.dart';
 import 'package:bilisail/shared/ui/playback_navigation.dart';
 import 'package:bilisail/shared/ui/playback_page_commands.dart';
+import 'package:bilisail/shared/ui/player_picture.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -53,6 +61,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../support/input_test_app.dart';
 import '../../support/material_tooltip_finder.dart';
+import '../../support/memory_settings_repository.dart';
 import '../../support/system_media_playback_fixture.dart';
 import '../../support/text_selection.dart';
 import '../../support/video_card_fake_engine.dart';
@@ -61,6 +70,309 @@ import 'video_actions_bar_test.dart'
     show FakeActions, FakeAuth, FakeVideoFeedback;
 
 void main() {
+  for (final mode in PlayerControlsMode.values) {
+    final dynamicMode = mode == PlayerControlsMode.dynamic;
+    testWidgets(
+      'featured overlays follow ${mode.name} controls without intercepting hidden taps',
+      (tester) async {
+        final engine = _PlaybackEngine();
+        final preferences = MemorySettingsRepository()
+          ..value = AppSettings.defaults(
+            playerControlsMode: mode,
+            featuredOverlayMode: FeaturedOverlayMode.followControls,
+          );
+        await _pumpPlayer(
+          tester,
+          _Videos(),
+          engine,
+          _FeaturedWindow(tester),
+          seeded: !dynamicMode,
+          preferences: preferences,
+        );
+        final overlay = find.byType(FeaturedVideoOverlay);
+        final element = tester.element(overlay);
+        final title = find.descendant(of: overlay, matching: find.text('片段 1'));
+        final more = find.descendant(
+          of: overlay,
+          matching: findMaterialTooltip('更多'),
+        );
+        final controls = find.byKey(const ValueKey('player-controls'));
+        final fade = find
+            .ancestor(of: overlay, matching: find.byType(FadeTransition))
+            .first;
+        void check(bool visible) {
+          final expected = visible ? findsOneWidget : findsNothing;
+          expect(controls.hitTestable(), expected);
+          expect(title.hitTestable(), expected);
+          expect(more.hitTestable(), expected);
+          expect(
+            tester.widget<FadeTransition>(fade).opacity.value,
+            visible ? 1 : 0,
+          );
+          expect(tester.element(overlay), same(element));
+        }
+
+        check(dynamicMode);
+        const center = Offset(450, 300);
+        if (dynamicMode) {
+          final mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer(location: const Offset(-10, -10));
+          await tester.pump(const Duration(seconds: 3));
+          await tester.pumpAndSettle();
+          check(false);
+          await mouse.moveTo(center);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          final opacity = tester.widget<FadeTransition>(fade).opacity.value;
+          expect(opacity, inExclusiveRange(0, 1));
+          expect(
+            opacity,
+            tester.widget<FeaturedVideoOverlay>(overlay).controlsOpacity.value,
+          );
+          await tester.pumpAndSettle();
+          check(true);
+          await mouse.moveTo(tester.getCenter(more));
+          await tester.pump(const Duration(seconds: 3));
+          check(true);
+          await tester.tap(more);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 3));
+          expect(find.text('重新加载'), findsOneWidget);
+          expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          await mouse.moveTo(const Offset(-10, -10));
+          await tester.pumpAndSettle();
+          check(false);
+          await mouse.removePointer();
+        } else {
+          await tester.tapAt(center);
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pumpAndSettle();
+          check(true);
+          final point = tester.getCenter(more);
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pumpAndSettle();
+          check(false);
+          await tester.tapAt(point);
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pumpAndSettle();
+          check(true);
+          expect(find.text('重新加载'), findsNothing);
+        }
+        expect(engine.opens, 1);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(
+        dynamicMode ? TargetPlatform.windows : TargetPlatform.android,
+      ),
+    );
+  }
+
+  for (final seeded in [false, true]) {
+    testWidgets(
+      '${seeded ? 'Story' : 'featured'} keeps the page still while editing inline danmaku',
+      (tester) async {
+        await _pumpPlayer(
+          tester,
+          _Videos(withPanelContent: true),
+          _PlaybackEngine(),
+          _FeaturedWindow(tester),
+          seeded: seeded,
+          withComposer: true,
+        );
+        await tester.tapAt(const Offset(450, 300));
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        final field = find.descendant(
+          of: find.byType(VideoDanmakuComposer),
+          matching: find.byType(TextField),
+        );
+        final pages = tester
+            .widget<PageView>(find.byType(PageView))
+            .controller!;
+        // A final page check would miss a small scroll that snaps back.
+        final offsets = <double>[];
+        pages.addListener(() => offsets.add(pages.offset));
+        await tester.tap(
+          field.hitTestable(),
+          kind: defaultTargetPlatform == TargetPlatform.windows
+              ? PointerDeviceKind.mouse
+              : PointerDeviceKind.touch,
+        );
+        await tester.pumpAndSettle(const Duration(milliseconds: 16));
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(offsets, isEmpty);
+
+        tester.testTextInput.enterText('弹幕' * 40);
+        await tester.pumpAndSettle(const Duration(milliseconds: 16));
+        final editor = tester.state<EditableTextState>(
+          find.descendant(of: field, matching: find.byType(EditableText)),
+        );
+        expect(editor.renderEditable.offset.pixels, greaterThan(0));
+        expect(offsets, isEmpty);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.windows,
+        TargetPlatform.android,
+      }),
+    );
+
+    testWidgets(
+      '${seeded ? 'Story' : 'featured'} starts hidden and keeps the eye override across clips',
+      (tester) async {
+        final window = _FeaturedWindow(tester);
+        final engine = _PlaybackEngine();
+        final preferences = MemorySettingsRepository()
+          ..value = const AppSettings.defaults(
+            featuredOverlayMode: FeaturedOverlayMode.hidden,
+          );
+        final session = await _pumpPlayer(
+          tester,
+          _Videos(),
+          engine,
+          window,
+          seeded: seeded,
+          preferences: preferences,
+        );
+        final overlay = find.byType(FeaturedVideoOverlay);
+        expect(overlay, findsNothing);
+        await tester.tapAt(const Offset(450, 300));
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        expect(overlay, findsNothing);
+        await tester.tap(findMaterialTooltip('显示视频信息和互动按钮'));
+        await tester.pumpAndSettle();
+        expect(find.text('片段 1').hitTestable(), findsOneWidget);
+        final controller = ProviderScope.containerOf(tester.element(overlay))
+            .read(settingsControllerProvider.notifier);
+        await controller.setFeaturedOverlayBackgroundOpacity(25);
+        await tester.pumpAndSettle();
+        expect(overlay, findsOneWidget);
+        expect(
+          preferences.value.featuredOverlayMode,
+          FeaturedOverlayMode.hidden,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(session.part?.cid, '2');
+        expect(find.text('片段 2').hitTestable(), findsOneWidget);
+
+        final opens = engine.opens;
+        await controller.setFeaturedOverlayMode(FeaturedOverlayMode.shown);
+        await tester.pumpAndSettle();
+        await controller.setFeaturedOverlayMode(FeaturedOverlayMode.hidden);
+        await tester.pumpAndSettle();
+        expect(overlay, findsNothing);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(overlay, findsNothing);
+        expect(window.changes, ['fullscreen', 'restore']);
+        expect(engine.opens, opens);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+
+    testWidgets(
+      'featured danmaku follows the selected clip without stealing vertical drags (seeded: $seeded)',
+      (tester) async {
+        final danmaku = _FeaturedDanmaku();
+        final window = _FeaturedWindow(tester);
+        final settings = ValueNotifier(
+          const AppSettings.defaults().copyWith(
+            danmakuInteractionEnabled: true,
+            danmakuTopMargin: 180,
+          ),
+        );
+        addTearDown(settings.dispose);
+        final session = await _pumpPlayer(
+          tester,
+          _Videos(),
+          _PlaybackEngine(),
+          window,
+          seeded: seeded,
+          settings: settings,
+          danmaku: danmaku,
+        );
+        final desktop = defaultTargetPlatform == TargetPlatform.windows;
+        if (!desktop) {
+          tester.view.physicalSize = const Size(390, 800);
+          await tester.pumpAndSettle();
+        }
+        const menu = ValueKey('player-danmaku-menu');
+        Offset point(String cid) {
+          final rect = tester.getRect(find.byType(DanmakuOverlay));
+          final local = Offset(rect.width / 2, 186);
+          expect(session.part?.cid, cid);
+          expect(session.danmaku.hitTest(local)?.text, '弹幕 $cid');
+          return rect.topLeft + local;
+        }
+
+        Future<void> select(String cid) async {
+          if (desktop && cid == '2') {
+            await tester.tapAt(
+              point(cid),
+              kind: PointerDeviceKind.mouse,
+              buttons: kSecondaryMouseButton,
+            );
+          } else {
+            await tester.tapAt(point(cid));
+          }
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pumpAndSettle();
+          expect(find.byKey(menu), findsOneWidget);
+          expect(find.text('弹幕 $cid'), findsOneWidget);
+          expect(find.text('复制'), findsOneWidget);
+          expect(find.text('举报'), findsOneWidget);
+          final target = (cid: cid, dmid: '100$cid', own: false);
+          expect(danmaku.reads.last, target);
+          await tester.tap(
+            find.descendant(of: find.byKey(menu), matching: find.text('6')),
+          );
+          await tester.pumpAndSettle();
+          expect(danmaku.likesSent.last, target);
+          expect(session.engine.currentSnapshot.desiredPlaying, isTrue);
+          await tester.tapAt(const Offset(8, 8));
+          await tester.pumpAndSettle();
+          expect(find.byKey(menu), findsNothing);
+        }
+
+        await select('1');
+        await tester.timedDragFrom(
+          point('1'),
+          const Offset(0, -160),
+          const Duration(milliseconds: 240),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(menu), findsNothing);
+        expect(danmaku.reads, hasLength(1));
+        if (seeded && desktop) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+          await tester.pumpAndSettle();
+          expect(window.isFullScreen, isTrue);
+        }
+        await select('2');
+        expect(danmaku.reads, hasLength(2));
+        expect(danmaku.likesSent, danmaku.reads);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.windows,
+        TargetPlatform.android,
+      }),
+    );
+  }
+
   for (final mode in ['inline', 'fullscreen', 'mini']) {
     testWidgets(
       'featured $mode pages while inactive, keeps its host and advances once',
@@ -88,6 +400,12 @@ void main() {
           expect(
             find.byType(MiniPlayer),
             mode == 'mini' ? findsOneWidget : findsNothing,
+          );
+          expect(
+            tester
+                .widget<DanmakuOverlay>(find.byType(DanmakuOverlay))
+                .controller,
+            same(session.danmaku),
           );
           expect(
             find.byKey(const ValueKey('fake-card-video-surface')),
@@ -163,6 +481,56 @@ void main() {
   }
 
   for (final seeded in [false, true]) {
+    testWidgets(
+      '${seeded ? 'Story' : 'featured'} restores a pinched picture above the action bar',
+      (tester) async {
+        final session = await _pumpPlayer(
+          tester,
+          _Videos(),
+          _PlaybackEngine(),
+          _FeaturedWindow(tester),
+          seeded: seeded,
+        );
+        // The horizontal action bar overlaps the restore button in a short view.
+        tester.view.physicalSize = Size(seeded ? 390 : 520, 320);
+        await tester.pumpAndSettle();
+        final surface = find.byKey(const ValueKey('player-surface-tap-target'));
+        final center = tester.getCenter(surface);
+        final left = await tester.startGesture(center - const Offset(40, 0));
+        final right = await tester.startGesture(center + const Offset(40, 0));
+        await left.moveBy(const Offset(-20, 0));
+        await right.moveBy(const Offset(20, 0));
+        await left.up();
+        await right.up();
+        await tester.pumpAndSettle();
+        final picture = tester
+            .widget<PlayerPicture>(find.byType(PlayerPicture))
+            .controller;
+        expect(picture.value.scale, greaterThan(1));
+
+        await tester.tap(surface);
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        final restore = find.byKey(const ValueKey('player-restore-picture'));
+        final actions = tester.getRect(find.byType(FeaturedVideoActions));
+        expect(actions.contains(tester.getCenter(restore)), isTrue);
+        final controls = find.byKey(const ValueKey('player-controls'));
+        expect(
+          tester.getBottomLeft(restore).dy,
+          lessThan(tester.getTopLeft(controls).dy),
+        );
+        expect(restore.hitTestable(), findsOneWidget);
+        await tester.tap(restore);
+        await tester.pumpAndSettle();
+        expect(picture.value, PlayerPictureController.identity);
+        expect(restore, findsNothing);
+        expect(session.part?.cid, '1');
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+
     testWidgets(
       'fullscreen ${seeded ? 'Story' : 'featured'} keeps actions and panels on the selected clip',
       (tester) async {
@@ -243,6 +611,64 @@ void main() {
         expect(window.changes, ['fullscreen', 'restore']);
         expect(find.text('片段 3').hitTestable(), findsOneWidget);
         expect(comments.hitTestable(), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+  }
+
+  for (final (key, title, switchKey) in [
+    (LogicalKeyboardKey.keyX, '视频信息', LogicalKeyboardKey.keyC),
+    (LogicalKeyboardKey.keyC, '评论', LogicalKeyboardKey.keyW),
+  ]) {
+    testWidgets(
+      'featured panel shortcut toggles $title without leaving fullscreen',
+      (tester) async {
+        final window = _FeaturedWindow(tester);
+        final settings = ValueNotifier(
+          const AppSettings.defaults().copyWith(
+            shortcuts: const ShortcutSettings.defaults()
+                .withKeys(ShortcutAction.nextPart, ['M'])
+                .withKeys(ShortcutAction.toggleVideoDescription, ['X']),
+          ),
+        );
+        addTearDown(settings.dispose);
+        final session = await _pumpPlayer(
+          tester,
+          _Videos(withPanelContent: true),
+          _PlaybackEngine(),
+          window,
+          settings: settings,
+        );
+        final panel = find.byKey(const ValueKey('featured-info-panel'));
+        final heading = find.descendant(of: panel, matching: find.text(title));
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        await press(LogicalKeyboardKey.keyF);
+        expect(panel, findsNothing);
+        await press(key);
+        expect(window.changes, ['fullscreen']);
+        expect(heading, findsOneWidget);
+        await press(key);
+        expect(panel, findsNothing);
+        await press(key);
+        await press(switchKey);
+        expect(heading, findsNothing);
+        expect(panel, findsOneWidget);
+        await press(LogicalKeyboardKey.escape);
+        expect(panel, findsNothing);
+        expect(window.changes, ['fullscreen']);
+        await press(LogicalKeyboardKey.escape);
+        expect(window.changes, ['fullscreen', 'restore']);
+        await press(key);
+        expect(heading, findsOneWidget);
+        await press(key);
+        expect(panel, findsNothing);
+        expect(session.part?.cid, '1');
         await tester.pumpWidget(const SizedBox());
         await tester.pumpAndSettle();
       },
@@ -1438,6 +1864,133 @@ void main() {
     expect(find.text(tag), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
+  testWidgets(
+    'featured keeps a pending comments page through closing and fullscreen',
+    (tester) async {
+      final pending = Completer<void>();
+      final comments = _Comments()..secondPage = pending;
+      await _pumpPlayer(
+        tester,
+        _Videos(withPanelContent: true),
+        _PlaybackEngine(),
+        _FeaturedWindow(tester),
+        comments: comments,
+      );
+      final provider = videoCommentsControllerProvider('1');
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(FeaturedVideoScreen)),
+      );
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      await press(LogicalKeyboardKey.keyC);
+      final end = _commentPosition(tester).maxScrollExtent;
+      _commentPosition(tester).jumpTo(end);
+      await tester.pump();
+      expect(comments.reads, [
+        ('1', 1, CommentSort.hot),
+        ('1', 2, CommentSort.hot),
+      ]);
+      await press(LogicalKeyboardKey.keyC);
+      expect(find.byType(CommentsPanel, skipOffstage: false), findsNothing);
+      expect(container.exists(provider), isTrue);
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(container.read(provider).page, 2);
+
+      await press(LogicalKeyboardKey.keyF);
+      await press(LogicalKeyboardKey.keyC);
+      expect(_commentPosition(tester).pixels, end);
+      await press(LogicalKeyboardKey.keyF);
+      expect(_commentPosition(tester).pixels, end);
+      expect(comments.reads, hasLength(2));
+      await press(LogicalKeyboardKey.keyC);
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(container.exists(provider), isFalse);
+      expect(comments.reads, hasLength(2));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  for (final seeded in [false, true]) {
+    testWidgets(
+      '${seeded ? 'Story' : 'featured'} reopens the current comments and thread at their reading positions',
+      (tester) async {
+        _size(tester, seeded ? 390 : 1200);
+        final videos = _Videos(withPanelContent: true);
+        final comments = _Comments();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authControllerProvider.overrideWith(_GuestAuth.new),
+              videoRepositoryProvider.overrideWithValue(videos),
+              videoCommentsRepositoryProvider.overrideWithValue(comments),
+              videoTagsProvider.overrideWith((ref, id) => ['标签']),
+            ],
+            child: InputTestApp(
+              home: Scaffold(body: _screen(videos, seeded: seeded)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final open = find.descendant(
+          of: find.byType(FeaturedVideoActions),
+          matching: findMaterialTooltip('评论'),
+        );
+        final close = find.byType(CloseButton);
+        Future<void> tap(Finder target) async {
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        expect(comments.reads, isEmpty);
+        await tap(open);
+        await tap(find.text('最新'));
+        _commentPosition(tester).jumpTo(320);
+        await tester.pumpAndSettle();
+        await tap(close);
+        expect(find.byType(CommentsPanel), findsNothing);
+        await tap(open);
+        expect(comments.reads, [
+          ('1', 1, CommentSort.hot),
+          ('1', 1, CommentSort.latest),
+        ]);
+        expect(_commentPosition(tester).pixels, 320);
+
+        await tap(find.text('共 40 条回复 ›').hitTestable().first);
+        _commentPosition(tester).jumpTo(460);
+        await tester.pumpAndSettle();
+        if (seeded) {
+          await tap(close);
+        } else {
+          await tap(find.text('片段 1'));
+          expect(find.text('视频信息'), findsOneWidget);
+        }
+        await tap(open);
+        expect(find.text('评论详情'), findsOneWidget);
+        expect(comments.threadReads, 1);
+        expect(_commentPosition(tester).pixels, 460);
+        await tap(findMaterialTooltip('返回评论'));
+        expect(_commentPosition(tester).pixels, 320);
+        await tap(findMaterialTooltip('刷新评论'));
+        expect(comments.reads.last, ('1', 1, CommentSort.latest));
+        expect(comments.reads, hasLength(3));
+
+        await tap(close);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(comments.reads, hasLength(3));
+        await tap(open);
+        expect(comments.reads.last, ('2', 1, CommentSort.hot));
+        expect(_commentPosition(tester).pixels, 0);
+      },
+    );
+  }
+
   for (final comments in [true, false]) {
     testWidgets(
       'featured ${comments ? 'comments' : 'description'} scroll leaves the bottom navigation alone',
@@ -1552,6 +2105,45 @@ void main() {
         expect(bar.hitTestable(), findsOneWidget);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+  }
+
+  for (final seeded in [false, true]) {
+    testWidgets(
+      'mobile detail failure adds playback actions only to Story (seeded: $seeded)',
+      (tester) async {
+        _size(tester, 320);
+        final videos = _Videos()..unavailableCid = '1';
+        await tester.pumpWidget(
+          _withVideos(
+            videos,
+            InputTestApp(
+              home: BiliAppShell(
+                location: seeded ? '/story/1' : '/featured',
+                navigationMode: WorkspaceNavigationMode.dualTabs,
+                pageBuilder: (_, tab) => tab.isStory || tab.isFeatured
+                    ? _screen(videos, seeded: seeded)
+                    : const SizedBox(),
+                child: const SizedBox(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('找不到此视频分 P'), findsOneWidget);
+        final expected = seeded ? findsOneWidget : findsNothing;
+        expect(find.text('返回').hitTestable(), expected);
+        expect(find.text('回到主页').hitTestable(), expected);
+        expect(findMaterialTooltip('关闭播放'), findsNothing);
+        videos.unavailableCid = null;
+        await tester.tap(find.text('重试'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('playing-1')), findsOneWidget);
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
     );
   }
 
@@ -1801,19 +2393,26 @@ void main() {
     );
   }
 
-  for (final (seeded, hasReturn) in [
-    (false, false),
-    (true, false),
-    (true, true),
+  for (final (seeded, hasReturn, detached) in [
+    (false, false, false),
+    (true, false, false),
+    (true, true, false),
+    (true, true, true),
   ]) {
     testWidgets(
-      'featured player navigation (seeded: $seeded, return: $hasReturn)',
+      'featured player navigation (seeded: $seeded, return: $hasReturn, detached: $detached)',
       (tester) async {
-        _size(tester, 390);
+        final mobileDual =
+            seeded &&
+            hasReturn &&
+            (defaultTargetPlatform == TargetPlatform.iOS ||
+                defaultTargetPlatform == TargetPlatform.android);
+        _size(tester, mobileDual ? 320 : 390);
         final showWorkspaceNavigation =
             seeded &&
             (defaultTargetPlatform == TargetPlatform.android ||
-                defaultTargetPlatform == TargetPlatform.iOS);
+                defaultTargetPlatform == TargetPlatform.iOS ||
+                detached);
         final videos = _Videos();
         final back = PageBackController();
         addTearDown(back.dispose);
@@ -1834,6 +2433,7 @@ void main() {
         );
         var backs = 0;
         var homes = 0;
+        var closes = 0;
         var returns = 0;
         final opened = <(VideoId, String?)>[];
         await tester.pumpWidget(
@@ -1849,7 +2449,9 @@ void main() {
                   body: PlaybackNavigation(
                     onBack: () => backs++,
                     onHome: () => homes++,
-                    showInPlayer: !showWorkspaceNavigation,
+                    onClose: mobileDual ? () => closes++ : null,
+                    showInPlayer: mobileDual || !showWorkspaceNavigation,
+                    replacesWindowButtons: detached,
                     child: _screen(
                       videos,
                       seeded: seeded,
@@ -1872,6 +2474,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(session.error, isNull);
         final details = findMaterialTooltip('进入视频详情').hitTestable();
+        final close = findMaterialTooltip('关闭播放').hitTestable();
         final backButton = find
             .byKey(const ValueKey('player-back'))
             .hitTestable();
@@ -1900,6 +2503,7 @@ void main() {
           );
           expect(backButton, navigationCount);
           expect(homeButton, navigationCount);
+          expect(close, mobileDual ? findsOneWidget : findsNothing);
         }
 
         await openControls();
@@ -1922,9 +2526,26 @@ void main() {
 
         await session.setAudioOnly(true);
         await tester.pumpAndSettle();
+        if (mobileDual) {
+          await tester.tap(close);
+          expect(closes, 1);
+        }
         expect(details, findsOneWidget);
         expect(backButton, navigationCount);
         expect(homeButton, navigationCount);
+        if (mobileDual) {
+          session.startSleepTimer(const Duration(minutes: 120));
+          await tester.pumpAndSettle();
+          final timer = find.byKey(const ValueKey('listening-sleep-timer'));
+          final video = find.byKey(const ValueKey('audio-return-video'));
+          final timerRect = tester.getRect(timer);
+          final videoRect = tester.getRect(video);
+          await tester.drag(homeButton, const Offset(-120, 0));
+          await tester.pumpAndSettle();
+          expect(details, findsOneWidget);
+          expect(tester.getRect(timer), timerRect);
+          expect(tester.getRect(video), videoRect);
+        }
         expect(backs, showWorkspaceNavigation ? 1 : 0);
         expect(homes, showWorkspaceNavigation ? 1 : 0);
         expect(back.goBack(), hasReturn);
@@ -1932,16 +2553,23 @@ void main() {
         await tester.pumpWidget(const SizedBox());
         await tester.pumpAndSettle();
       },
-      variant: TargetPlatformVariant({
-        TargetPlatform.android,
-        TargetPlatform.iOS,
-        TargetPlatform.linux,
-        TargetPlatform.macOS,
-        TargetPlatform.windows,
-      }),
+      variant: detached
+          ? TargetPlatformVariant.only(TargetPlatform.macOS)
+          : TargetPlatformVariant({
+              TargetPlatform.android,
+              TargetPlatform.iOS,
+              TargetPlatform.linux,
+              TargetPlatform.macOS,
+              TargetPlatform.windows,
+            }),
     );
   }
 }
+
+ScrollPosition _commentPosition(WidgetTester tester) => tester
+    .widget<MeasuredListView>(find.byType(MeasuredListView))
+    .controller!
+    .position;
 
 void _size(WidgetTester tester, double width) {
   tester.view.devicePixelRatio = 1;
@@ -2070,13 +2698,17 @@ Future<PlaybackSession> _pumpPlayer(
   _PlaybackEngine engine,
   _FeaturedWindow window, {
   bool seeded = false,
+  _Comments? comments,
   void Function(VideoId, String?, Duration?)? onOpenDetails,
   PlaybackManager? manager,
   _PlaybackEngine Function()? createStandby,
   ValueNotifier<AppSettings>? settings,
+  MemorySettingsRepository? preferences,
+  _FeaturedDanmaku? danmaku,
+  bool withComposer = false,
 }) async {
   _size(tester, 1200);
-  final repository = SystemMediaFixtureRepository();
+  final repository = danmaku ?? SystemMediaFixtureRepository();
   final session = PlaybackSession(
     engine: engine,
     repository: repository,
@@ -2100,10 +2732,14 @@ Future<PlaybackSession> _pumpPlayer(
     ProviderScope(
       overrides: [
         videoRepositoryProvider.overrideWithValue(videos),
+        if (preferences != null)
+          settingsRepositoryProvider.overrideWithValue(preferences),
         if (videos.withPanelContent) ...[
           authControllerProvider.overrideWith(_GuestAuth.new),
           videoTagsProvider.overrideWith((ref, id) => ['标签 ${id.value}']),
-          videoCommentsRepositoryProvider.overrideWithValue(_Comments()),
+          videoCommentsRepositoryProvider.overrideWithValue(
+            comments ?? _Comments(),
+          ),
         ],
         if (manager != null) ...[
           playbackManagerProvider.overrideWithValue(manager),
@@ -2112,24 +2748,45 @@ Future<PlaybackSession> _pumpPlayer(
           ),
         ],
         playbackSessionProvider.overrideWithValue(session),
+        if (danmaku != null)
+          danmakuInteractionRepositoryProvider.overrideWithValue(danmaku),
       ],
       child: InputTestApp(
+        shortcuts: values.value.shortcuts,
         builder: AppNoticeHost.builder,
         home: Scaffold(
           body: _screen(
             videos,
             seeded: seeded,
             onOpenDetails: onOpenDetails,
-            playerBuilder: (_, detail, part) => ValueListenableBuilder(
-              valueListenable: values,
-              builder: (_, value, _) => PlaybackPanel(
+            playerBuilder: (_, detail, part) {
+              Widget player(AppSettings value) => PlaybackPanel(
                 detail: detail,
                 part: part,
                 settings: value,
+                danmakuComposerBuilder: withComposer
+                    ? (_) => VideoDanmakuComposer(
+                        detail: detail,
+                        part: part,
+                        onLogin: () {},
+                      )
+                    : null,
                 window: window,
                 onToggleComments: () {},
-              ),
-            ),
+              );
+              if (preferences != null) {
+                return Consumer(
+                  builder: (_, ref, _) => player(
+                    ref.watch(settingsControllerProvider).value ??
+                        preferences.value,
+                  ),
+                );
+              }
+              return ValueListenableBuilder(
+                valueListenable: values,
+                builder: (_, value, _) => player(value),
+              );
+            },
           ),
         ),
       ),
@@ -2137,6 +2794,48 @@ Future<PlaybackSession> _pumpPlayer(
   );
   await tester.pumpAndSettle();
   return session;
+}
+
+class _FeaturedDanmaku extends SystemMediaFixtureRepository
+    implements DanmakuInteractionRepository {
+  final reads = <DanmakuTarget>[];
+  final likesSent = <DanmakuTarget>[];
+
+  @override
+  Future<DanmakuWriteResult> setLiked(DanmakuTarget target, bool liked) async {
+    expect(liked, isTrue);
+    likesSent.add(target);
+    return DanmakuWriteResult.accepted;
+  }
+
+  @override
+  bool get signedIn => true;
+
+  @override
+  Future<List<TimedComment>> comments(
+    String cid,
+    int segment, {
+    required RequestCancellation cancellation,
+  }) async => [
+    TimedComment(
+      id: '100$cid',
+      position: Duration.zero,
+      text: '弹幕 $cid',
+      mode: 5,
+      color: 0xffffff,
+      fontSize: 24,
+      interactionCid: int.parse(cid),
+    ),
+  ];
+
+  @override
+  Future<DanmakuLikes> likes(
+    DanmakuTarget target,
+    RequestCancellation cancellation,
+  ) async {
+    reads.add(target);
+    return (count: 6, liked: false);
+  }
 }
 
 class _PlaybackEngine extends CardFakeEngine
@@ -2246,6 +2945,10 @@ class _Videos implements FeaturedFeedRepository, VideoRepository {
 }
 
 class _Comments extends Fake implements CommentsRepository {
+  final reads = <(String, int, CommentSort)>[];
+  int threadReads = 0;
+  Completer<void>? secondPage;
+
   @override
   String get accountScope => 'guest';
 
@@ -2259,16 +2962,37 @@ class _Comments extends Fake implements CommentsRepository {
     CommentSort sort,
     RequestCancellation cancellation, {
     String? cursor,
-  }) async => CommentPage(
+  }) async {
+    reads.add((oid, page, sort));
+    if (page == 2) await secondPage?.future;
+    return _page(page: page);
+  }
+
+  @override
+  Future<CommentPage> replies(
+    String oid,
+    CommentEntry thread,
+    int page,
+    RequestCancellation cancellation, {
+    required CommentSort? sort,
+    String? cursor,
+  }) async {
+    threadReads++;
+    return _page(rootId: thread.id);
+  }
+
+  CommentPage _page({String? rootId, int page = 1}) => CommentPage(
     items: List.generate(
       40,
       (index) => CommentEntry(
-        id: '$index',
+        id: rootId == null ? '$page-$index' : 'reply-$index',
+        rootId: rootId,
+        replyCount: rootId == null ? 40 : 0,
         author: '用户 $index',
         message: '评论内容 $index',
       ),
     ),
-    hasMore: false,
+    hasMore: rootId == null && page == 1 && secondPage != null,
   );
 }
 

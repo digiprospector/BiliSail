@@ -85,15 +85,25 @@ test('root test matrix covers every shard exactly once with the same total', () 
   assert.match(rootJob, /-ShardIndex \$\{\{ matrix.shard \}\}/);
 });
 
-test('platform builds overlap root tests while the required quality gate still waits for them', () => {
+test('platform builds start after prepare while the quality gate waits for every check', () => {
   const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
-  const needs = (job) => new RegExp(`^  ${job}:\\r?\\n[\\s\\S]*?^    needs: \\[([^\\]]+)\\]`, 'm')
-    .exec(workflow)?.[1].split(',').map((name) => name.trim());
-  assert.deepEqual(needs('build'), ['prepare', 'lint', 'package-tests', 'native-mux']);
-  assert.ok(needs('check').includes('root-tests'));
-  assert.ok(needs('check').includes('native-mux'));
+  assert.match(workflow, /^  build:\r?\n    name: .+\r?\n    needs: prepare\r?\n    if: needs\.prepare\.outputs\.run-ci == 'true'\r?$/m);
+  assert.match(workflow, /^  check:\r?\n(?:    .+\r?\n){2}    needs: \[prepare, lint, root-tests, package-tests, native-mux\]\r?$/m);
   const mux = readFileSync('.github/actions/restore-mux/action.yml', 'utf8');
   assert.doesNotMatch(mux, /restore-keys:/);
+});
+
+test('only Windows downloads the pinned SDK before packaging, without a shared SDK job', () => {
+  const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
+  assert.doesNotMatch(workflow, /windows-sdk:|windows-layered\.yml/);
+  const step = /- name: Download and verify the pinned Windows video SDK([\s\S]*?)- name: Build and package preview/.exec(workflow)?.[1];
+  assert.ok(step);
+  assert.match(step, /if: startsWith\(matrix.target, 'windows-'\)/);
+  assert.match(step, /BUILD_TARGET: \$\{\{ matrix.target \}\}/);
+  assert.match(step, /prepare-windows-layered-sdk\.ps1 -Target \$env:BUILD_TARGET/);
+  assert.match(step, /BILISAIL_WINDOWS_LAYERED_SDK=\$\(\$sdk.Path\)/);
+  assert.match(step, /BILISAIL_WINDOWS_LAYERED_SHA256=\$\(\$sdk.Sha256\)/);
+  assert.doesNotMatch(step, /continue-on-error/);
 });
 
 test('Windows compiler installation follows validated mux restore and skips warm builds', () => {
@@ -118,4 +128,31 @@ test('Windows compiler installation follows validated mux restore and skips warm
   assert.match(compiler, /install: \$\{\{ steps.mux-cache.outputs.install \}\}/);
   assert.doesNotMatch(workflow, /libarchive|setup-windows-native-tar/);
   assert.match(workflow, /-MsysRoot \$absentCompiler/);
+});
+
+test('artifact upload retries once unless cancelled and forwards the successful ZIP identity', () => {
+  const action = readFileSync('.github/actions/upload-artifact/action.yml', 'utf8');
+  const pins = [...action.matchAll(/uses: actions\/upload-artifact@([a-f0-9]{40})/g)];
+  assert.equal(pins.length, 2);
+  assert.equal(pins[0][1], pins[1][1]);
+  assert.match(action, /id: first\s+continue-on-error: true/);
+  const retry = action.split('- id: retry')[1];
+  assert.doesNotMatch(retry, /continue-on-error/);
+  assert.match(retry, /overwrite: true/);
+  const conditions = [...action.matchAll(/^\s+if: (.+)/gm)];
+  assert.equal(conditions.length, 2);
+  for (const [, condition] of conditions) {
+    const run = new Function('steps', 'cancelled', 'return ' + condition);
+    for (const outcome of ['success', 'failure', 'skipped', 'cancelled']) {
+      assert.equal(run({ first: { outcome } }, () => false), outcome === 'failure');
+      assert.equal(run({ first: { outcome } }, () => true), false);
+    }
+  }
+  for (const key of ['artifact-id', 'artifact-digest']) {
+    const value = action.split('  ' + key + ':')[1].match(/value: \$\{\{ (.+) \}\}/)[1];
+    const output = new Function('steps', 'return ' + value.replaceAll('.' + key, '["' + key + '"]'));
+    const first = { outputs: { [key]: 'original' } };
+    assert.equal(output({ first, retry: { outputs: {} } }), 'original');
+    assert.equal(output({ first, retry: { outputs: { [key]: 'new' } } }), 'new');
+  }
 });

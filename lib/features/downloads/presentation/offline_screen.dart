@@ -10,6 +10,7 @@ import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../shared/ui/playback_layout_builder.dart';
+import '../../../shared/ui/playback_navigation.dart';
 import '../../../shared/ui/playback_page_commands.dart';
 import '../../../shared/ui/episode_list.dart';
 import '../../../shared/ui/playback_page_layout.dart';
@@ -207,22 +208,32 @@ final class _OfflineScreenState extends ConsumerState<OfflineScreen> {
     final selected = _verified;
     if (selected == null || !available) {
       if (available && _error == null) {
-        return const StateView.loading(message: '正在打开本地文件…');
+        return PlaybackNavigation.placeholder(
+          context,
+          const StateView.loading(message: '正在打开本地文件…'),
+        );
       }
       final reason =
           _error ?? task?.failure?.message ?? '这项离线下载已不可用，可能已删除或切换了账号';
-      return Column(
+      final mobile =
+          PlaybackNavigation.maybeOf(context)?.mobilePlayback == true;
+      final unavailable = Column(
         children: [
           Flexible(
             child: StateView.empty(
               icon: Icons.video_file_outlined,
               message: reason,
+              actionBuilder: PlaybackNavigation.placeholderActions,
               onAction: available
                   ? () => setState(() {
                       _error = null;
                     })
                   : _back,
-              actionLabel: available ? '重试' : '返回下载',
+              actionLabel: available
+                  ? '重试'
+                  : mobile
+                  ? null
+                  : '返回下载',
             ),
           ),
           if (library.groups.isNotEmpty)
@@ -235,6 +246,7 @@ final class _OfflineScreenState extends ConsumerState<OfflineScreen> {
             ),
         ],
       );
+      return PlaybackNavigation.placeholder(context, unavailable);
     }
     final group = location.group, entry = location.entry;
     Future<void> step(

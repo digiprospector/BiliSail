@@ -173,6 +173,13 @@ final class _DanmakuSettingsControlsState
       s.danmakuEnabled,
       (s, v) => s.copyWith(danmakuEnabled: v),
     );
+    final interaction = SwitchListTile.adaptive(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('弹幕互动'),
+      subtitle: const Text('点按、鼠标悬停或右键选择弹幕，可点赞、复制或举报。直播、课程和离线仅支持复制。'),
+      value: s.danmakuInteractionEnabled,
+      onChanged: (v) => _save((s) => s.copyWith(danmakuInteractionEnabled: v)),
+    );
     final scroll = _toggle(
       '隐藏滚动弹幕',
       !s.danmakuScrollEnabled,
@@ -269,7 +276,6 @@ final class _DanmakuSettingsControlsState
     final font = <Widget>[
       _choice('弹幕字体', 'danmaku-font', s.danmakuFont, {
         DanmakuFontPreference.system: '系统默认',
-        DanmakuFontPreference.harmonyOsSans: 'HarmonyOS Sans',
         DanmakuFontPreference.douyinSans: '抖音美好体',
         if (s.danmakuFont == DanmakuFontPreference.installed)
           DanmakuFontPreference.installed: '系统字体：${s.danmakuSystemFontFamily}',
@@ -437,7 +443,14 @@ final class _DanmakuSettingsControlsState
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (widget.grouped) ...[
-          SettingsGroup('弹幕显示', [visible, ...area, opacity, speed, ...offset]),
+          SettingsGroup('弹幕显示', [
+            visible,
+            interaction,
+            ...area,
+            opacity,
+            speed,
+            ...offset,
+          ]),
           SettingsGroup('字体与样式', [
             ...font,
             size,
@@ -449,6 +462,7 @@ final class _DanmakuSettingsControlsState
           SettingsGroup('过滤与屏蔽', [...filter, colored, ...keywords]),
         ] else ...[
           visible,
+          interaction,
           scroll,
           ...area,
           size,

@@ -31,6 +31,7 @@ import 'package:bilisail/features/video/application/watch_later_queue_registry.d
 import 'package:bilisail/features/video/domain/watch_later_queue.dart';
 import 'package:bilisail/features/video/presentation/watch_later_queue_panel.dart';
 import 'package:bilisail/shared/ui/playback_info_tabs.dart';
+import 'package:bilisail/shared/ui/playback_navigation.dart';
 
 import 'dart:async';
 import 'dart:ui' show ViewFocusDirection, ViewFocusEvent, ViewFocusState;
@@ -94,6 +95,212 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  _workspaceTestWidgets(
+    'ordered home tabs keep the selected channel and follow the visible swipe order',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final settings = _SettingsRepository()
+        ..settings = AppSettings(
+          hiddenHomeTabs: {HomeTab.popular},
+          homeTabOrder: const HomeTabOrder().updated({
+            (compact: true, bar: HomeTabBar.home): [
+              HomeTab.live,
+              HomeTab.recommended,
+              HomeTab.popular,
+              HomeTab.cinema,
+            ],
+            (compact: true, bar: HomeTabBar.bottom): [HomeTab.mine],
+            (compact: false, bar: HomeTabBar.home): [HomeTab.cinema],
+            (compact: false, bar: HomeTabBar.sidebar): [
+              HomeTab.settings,
+              HomeTab.live,
+              HomeTab.mine,
+            ],
+            (compact: false, bar: HomeTabBar.dynamic): [HomeTab.videoDynamic],
+          }),
+        );
+      final container = ProviderContainer(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(settings),
+          feedRepositoryProvider.overrideWithValue(_FeedRepository()),
+          homeRepositoryProvider.overrideWithValue(_HomeRepository()),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsControllerProvider.future);
+      final router = createBiliRouter(
+        playerBuilder: (_, _, _) => const SizedBox(),
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: InputTestApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder key(String name) => find.byKey(ValueKey(name));
+      FeedScreen feed() => tester.widget<FeedScreen>(find.byType(FeedScreen));
+      double x(String name) => tester.getCenter(key(name)).dx;
+      double y(String name) => tester.getCenter(key(name)).dy;
+      final pager = key('home-channel-swipe');
+      final original = tester.state(pager);
+      expect(x('workspace-bottom-mine'), lessThan(x('workspace-bottom-home')));
+      expect(x('channel-live'), lessThan(x('channel-recommended')));
+      expect(feed().channel, HomeChannel.recommended);
+      await tester.drag(pager, const Offset(-270, 0));
+      await tester.pumpAndSettle();
+      expect(feed().channel, HomeChannel.cinema);
+      tester.view.physicalSize = const Size(1280, 844);
+      await tester.pumpAndSettle();
+      expect(tester.state(pager), same(original));
+      expect(feed().channel, HomeChannel.cinema);
+      expect(x('channel-cinema'), lessThan(x('channel-recommended')));
+      expect(key('channel-live'), findsNothing);
+      expect(y('workspace-nav-settings'), lessThan(y('workspace-nav-live')));
+      expect(y('workspace-nav-live'), lessThan(y('workspace-nav-home')));
+      await tester.drag(pager, const Offset(-820, 0));
+      await tester.pumpAndSettle();
+      expect(feed().channel, HomeChannel.recommended);
+      await tester.tap(key('workspace-nav-dynamic'));
+      await tester.pumpAndSettle();
+      expect(x('channel-videoDynamic'), lessThan(x('channel-dynamic')));
+      expect(feed().channel, HomeChannel.dynamic);
+      await tester.tap(key('workspace-nav-home'));
+      await tester.pumpAndSettle();
+      expect(tester.state(pager), same(original));
+      expect(feed().channel, HomeChannel.recommended);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  _workspaceTestWidgets(
+    'home tab visibility follows rotation, swipes and retained selections',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.display.resetSize);
+      void resize(Size size) {
+        tester.view.display.size = size;
+        tester.view.physicalSize = size;
+      }
+
+      resize(const Size(390, 844));
+      final auth = _AuthRepository();
+      addTearDown(auth.dispose);
+      final settings = _SettingsRepository()
+        ..settings = AppSettings(
+          defaultDynamicTab: DynamicPageTab.videoDynamic,
+          hiddenHomeTabs: {HomeTab.popular, HomeTab.videoDynamic},
+        );
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          settingsRepositoryProvider.overrideWithValue(settings),
+          feedRepositoryProvider.overrideWithValue(_FeedRepository()),
+          homeRepositoryProvider.overrideWithValue(_HomeRepository()),
+          libraryRepositoryProvider.overrideWithValue(_HistoryRepository()),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsControllerProvider.future);
+      final controller = container.read(settingsControllerProvider.notifier);
+      final router = createBiliRouter(
+        playerBuilder: (_, _, _) => const SizedBox(),
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: InputTestApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder key(String name) => find.byKey(ValueKey(name));
+      FeedScreen feed() => tester.widget<FeedScreen>(find.byType(FeedScreen));
+      final original = tester.state(find.byType(FeedScreen));
+      Future<void> tap(String name) async {
+        await tester.ensureVisible(key(name));
+        await tester.pumpAndSettle();
+        await tester.tap(key(name));
+        await tester.pumpAndSettle();
+      }
+
+      expect(key('channel-popular'), findsNothing);
+      expect(key('channel-live'), findsOneWidget);
+      resize(const Size(844, 390));
+      await tester.pumpAndSettle();
+      expect(feed().showLiveSectionTabs, isTrue);
+      await tester.drag(key('home-channel-swipe'), const Offset(-520, 0));
+      await tester.pumpAndSettle();
+      expect(feed().channel, HomeChannel.live);
+      resize(const Size(390, 844));
+      router.go('/settings?section=layout');
+      await tester.pumpAndSettle();
+      await tap('home-tab-editor');
+      await tap('home-tab-live');
+      await tester.tap(find.text('确定'));
+      await tester.pumpAndSettle();
+      await tap('workspace-bottom-home');
+      expect(feed().channel, HomeChannel.recommended);
+      expect(key('channel-live'), findsNothing);
+      router.go('/?channel=live&section=我的关注');
+      await tester.pumpAndSettle();
+      expect(feed().channel, HomeChannel.live);
+      expect(feed().initialSection, '我的关注');
+      expect(key('channel-live'), findsNothing);
+      await tap('workspace-bottom-home');
+      expect(feed().channel, HomeChannel.recommended);
+      await tester.drag(key('home-channel-swipe'), const Offset(-260, 0));
+      await tester.pumpAndSettle();
+      expect(feed().channel, HomeChannel.bangumi);
+      expect(router.state.uri.queryParameters['channel'], 'bangumi');
+
+      resize(const Size(1280, 850));
+      await tester.pumpAndSettle();
+      expect(key('workspace-nav-live'), findsNothing);
+      expect(feed().channel, HomeChannel.bangumi);
+      await tap('workspace-nav-dynamic');
+      expect(feed().channel, HomeChannel.dynamic);
+      expect(key('channel-videoDynamic'), findsNothing);
+      await tap('workspace-nav-settings');
+      await controller.setHomeTabs((
+        visibility: {for (final tab in HomeTab.optional) tab: false},
+        orders: {},
+      ));
+      await tester.pumpAndSettle();
+      expect(key('workspace-utility-navigation'), findsNothing);
+      await tap('workspace-nav-home');
+      expect(feed().channel, HomeChannel.recommended);
+      expect(feed().channelGroups?.first, [HomeChannel.recommended]);
+      expect(tester.state(find.byType(FeedScreen)), same(original));
+      await tap('workspace-nav-mine');
+      await tap('account-open-settings');
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      await controller.setNavigationBarMode(NavigationBarMode.bottom);
+      await tester.pumpAndSettle();
+      expect(key('workspace-bottom-live'), findsNothing);
+      expect(key('workspace-bottom-settings'), findsNothing);
+      await controller.setHomeTabs((
+        visibility: {HomeTab.live: true},
+        orders: {},
+      ));
+      await tester.pumpAndSettle();
+      expect(key('workspace-bottom-live'), findsOneWidget);
+      await tap('workspace-bottom-home');
+      resize(const Size(390, 844));
+      await tester.pumpAndSettle();
+      expect(key('channel-live'), findsOneWidget);
+      expect(key('workspace-bottom-live'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+    platform: TargetPlatform.android,
+  );
+
   for (final location in ['/featured', '/story/BV1234567890?cid=1']) {
     _workspaceTestWidgets(
       'only the featured guest preference replaces the feed at $location',
@@ -1832,6 +2039,9 @@ void main() {
         }
         final detached = requestDetached && DetachedPlaybackWindow.isSupported;
         if (platform == TargetPlatform.macOS) expect(detached, isTrue);
+        final playerNavigation = platform == TargetPlatform.macOS && detached;
+        var browserActivations = 0;
+        final windowCalls = <String>[];
         final engines = <CardFakeEngine>[];
         final manager = PlaybackManager(
           createSession: (sleepTimer) {
@@ -1856,7 +2066,10 @@ void main() {
         final windows = FakeDetachedWindowFactory(tester.view);
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           const MethodChannel('bilisail/desktop_window'),
-          (_) async => null,
+          (call) async {
+            windowCalls.add(call.method);
+            return null;
+          },
         );
         addTearDown(
           () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -1875,6 +2088,7 @@ void main() {
           ),
         );
         final router = createBiliRouter(
+          onActivateBrowser: () => browserActivations++,
           playbackWindowBuilder: !detached
               ? null
               : (
@@ -1913,7 +2127,17 @@ void main() {
             builder: (context, ref, _) {
               scopes.add(ProviderScope.containerOf(context));
               sessions.add(ref.watch(playbackSessionProvider));
-              return Text('playing ${detail.summary.id.value}/${part.cid}');
+              final navigation = PlaybackNavigation.maybeOf(context)!;
+              return Column(
+                children: [
+                  if (navigation.replacesWindowButtons)
+                    PlaybackNavigationButtons(
+                      onBack: navigation.onBack,
+                      onHome: navigation.onHome,
+                    ),
+                  Text('playing ${detail.summary.id.value}/${part.cid}'),
+                ],
+              );
             },
           ),
         );
@@ -1943,6 +2167,24 @@ void main() {
         final session = sessions.last;
         final scope = scopes.last;
         final videoState = tester.state(find.byType(VideoScreen));
+        final back = find.byKey(const ValueKey('player-back'));
+        final home = find.byKey(const ValueKey('player-home'));
+        expect(back, playerNavigation ? findsOneWidget : findsNothing);
+        expect(home, playerNavigation ? findsOneWidget : findsNothing);
+        if (playerNavigation) {
+          expect(windowCalls, isNot(contains('setBackButton')));
+          expect(
+            find.byKey(const ValueKey('playback-window-caption')),
+            findsNothing,
+          );
+          final activations = browserActivations;
+          await tester.tap(home);
+          await tester.pumpAndSettle();
+          expect(browserActivations, activations + 1);
+          expect(tester.state(find.byType(VideoScreen)), same(videoState));
+          expect(sessions.last, same(session));
+          expect(windows.lastWindow!.disposed, isFalse);
+        }
         await tester.tap(find.text('评论'));
         await tester.pumpAndSettle();
         expect(
@@ -1983,7 +2225,9 @@ void main() {
           expect(sessions.last, same(session));
           expect(scopes.last, same(scope));
         }
-        if (detached) {
+        if (playerNavigation) {
+          await tester.tap(back);
+        } else if (detached) {
           await sendNativeWindowBack(tester, windows.lastWindow!.viewId);
         } else if (platform == TargetPlatform.android) {
           await tester.binding.handlePopRoute();
@@ -2005,14 +2249,22 @@ void main() {
           ]) {
             await controller.setNavigationMode(mode);
             await tester.pumpAndSettle();
+            expect(
+              home,
+              playerNavigation && mode == WorkspaceNavigationMode.dualTabs
+                  ? findsOneWidget
+                  : findsNothing,
+            );
             expect(sessions.last, same(session));
             expect(scopes.last, same(scope));
             expect(engines, hasLength(1));
           }
           expect(windows.creationCount, 2);
         }
-        if (detached) {
-          // Once the previous media visit was consumed, native Back closes
+        if (playerNavigation) {
+          await tester.tap(back);
+        } else if (detached) {
+          // Once the previous media visit was consumed, Back closes
           // the playback slot and releases its sole scoped session.
           await sendNativeWindowBack(tester, windows.lastWindow!.viewId);
         } else if (platform == TargetPlatform.android) {
@@ -2111,10 +2363,8 @@ void main() {
                 .showLiveSectionTabs,
             compact,
           );
-          final home = channelsForSection(
-            WorkspaceSection.home,
-            compact: compact,
-          );
+          final home = HomeNavigation(compact: compact)
+              .channels(WorkspaceSection.home);
           final dx = width * .65;
           void expectChannel(HomeChannel channel) {
             expect(

@@ -420,7 +420,11 @@ class _TelevisionPlayerState extends State<_TelevisionPlayer>
             if (!audio && !inline)
               PlayerPicture(
                 controller: view.picture,
-                child: VideoSurface(engine: session.engine, keepScreenOn: true),
+                child: VideoSurface(
+                  engine: session.engine,
+                  keepScreenOn: true,
+                  enhancements: session.videoEnhancements,
+                ),
               ),
             if (audio)
               Positioned.fill(
@@ -441,18 +445,15 @@ class _TelevisionPlayerState extends State<_TelevisionPlayer>
                         ),
                 ),
               ),
-            if (!audio &&
-                settings.danmakuEnabled &&
-                !session.isResolving &&
-                session.media != null &&
-                status == null &&
-                state.phase != PlaybackPhase.idle &&
-                state.phase != PlaybackPhase.opening &&
-                state.phase != PlaybackPhase.failed &&
-                state.phase != PlaybackPhase.disposed)
+            if (!audio)
               Padding(
                 padding: EdgeInsets.only(bottom: bottom),
-                child: owner._buildDanmakuOverlay(settings),
+                child: PlayerDanmakuOverlay(
+                  session: session,
+                  settings: settings,
+                  phase: state.phase,
+                  overlayBuilder: view.danmakuOverlayBuilder,
+                ),
               ),
             if (status == null)
               PlayerLoadingIndicator(
@@ -516,11 +517,10 @@ class _TelevisionPlayerState extends State<_TelevisionPlayer>
                                   color: Colors.black87,
                                   child: Padding(
                                     padding: const EdgeInsets.all(8),
-                                    child: Text(
+                                    child: _PlaybackErrorMessage(
                                       status,
-                                      textAlign: TextAlign.center,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
+                                      session,
+                                      tv: true,
                                     ),
                                   ),
                                 ),

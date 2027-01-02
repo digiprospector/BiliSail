@@ -1,3 +1,4 @@
+import 'keyword_index.dart';
 import 'video.dart';
 import 'recommendation_source.dart';
 export 'recommendation_source.dart';
@@ -43,9 +44,12 @@ final class RecommendationSettings {
            minimumPlayCount >= 0 && minimumPlayCount <= maximumPlayCount
            ? minimumPlayCount
            : 0,
-       titleKeywords = _keywords(titleKeywords),
-       uploaderKeywords = _keywords(uploaderKeywords),
-       categoryKeywords = _keywords(categoryKeywords);
+       titleKeywords = KeywordIndex.normalize(titleKeywords),
+       uploaderKeywords = KeywordIndex.normalize(
+         uploaderKeywords,
+         maximum: maximumUploaderKeywords,
+       ),
+       categoryKeywords = KeywordIndex.normalize(categoryKeywords);
 
   const RecommendationSettings.defaults({
     this.source = RecommendationSource.web,
@@ -73,8 +77,9 @@ final class RecommendationSettings {
   static const likeRatios = [0, 1, 2, 3, 4];
   static const durations = [0, 30, 60, 90, 120];
   static const playCounts = [0, 50, 100, 500, 1000];
-  static const maximumKeywords = 32;
-  static const maximumKeywordLength = 64;
+  static const maximumKeywords = KeywordIndex.maximumKeywords;
+  static const maximumUploaderKeywords = 1000;
+  static const maximumKeywordLength = KeywordIndex.maximumKeywordLength;
   static const maximumLikeRatio = 100;
   static const maximumDurationSeconds = 604800;
   static const maximumPlayCount = 2147483647;
@@ -99,19 +104,6 @@ final class RecommendationSettings {
     filterRelated,
   );
 
-  static List<String> _keywords(List<String> input) => List.unmodifiable(
-    input
-        .take(maximumKeywords)
-        .map((word) => word.trim())
-        .where(
-          (word) =>
-              word.isNotEmpty &&
-              word.length <= maximumKeywordLength &&
-              !word.contains('\u0000'),
-        )
-        .toSet(),
-  );
-
   factory RecommendationSettings.fromJson(
     Object? value, {
     RecommendationSource defaultSource = RecommendationSource.web,
@@ -122,11 +114,9 @@ final class RecommendationSettings {
     bool flag(String key, bool fallback) =>
         value[key] is bool ? value[key] as bool : fallback;
     int number(String key) => value[key] is int ? value[key] as int : 0;
-    List<String> words(String key) => value[key] is List
-        ? (value[key] as List)
-              .take(maximumKeywords)
-              .whereType<String>()
-              .toList()
+    List<String> words(String key, {int maximum = maximumKeywords}) =>
+        value[key] is List
+        ? (value[key] as List).take(maximum).whereType<String>().toList()
         : const [];
     return RecommendationSettings(
       source:
@@ -158,7 +148,10 @@ final class RecommendationSettings {
       minimumDurationSeconds: number('minimumDurationSeconds'),
       minimumPlayCount: number('minimumPlayCount'),
       titleKeywords: words('titleKeywords'),
-      uploaderKeywords: words('uploaderKeywords'),
+      uploaderKeywords: words(
+        'uploaderKeywords',
+        maximum: maximumUploaderKeywords,
+      ),
       categoryKeywords: words('categoryKeywords'),
       exemptFollowed: flag('exemptFollowed', true),
       filterRelated: flag('filterRelated', true),
@@ -235,21 +228,18 @@ final class RecommendationSettings {
 /// scroll frames. Literal terms avoid unbounded user-defined regex execution.
 final class RecommendationFilter {
   RecommendationFilter(this.settings)
-    : _titles = _lowercase(settings.titleKeywords),
-      _uploaders = _lowercase(settings.uploaderKeywords),
-      _categories = _lowercase(settings.categoryKeywords);
+    : _titles = KeywordIndex.compile(settings.titleKeywords),
+      _uploaders = KeywordIndex.compile(settings.uploaderKeywords),
+      _categories = KeywordIndex.compile(settings.categoryKeywords);
 
   final RecommendationSettings settings;
-  final List<String> _titles, _uploaders, _categories;
-
-  static List<String> _lowercase(List<String> words) =>
-      words.map((word) => word.toLowerCase()).toList();
+  final KeywordIndex? _titles, _uploaders, _categories;
 
   bool enabledFor(RecommendationSurface surface) =>
       (surface != RecommendationSurface.related || settings.filterRelated) &&
-      (_titles.isNotEmpty ||
-          _uploaders.isNotEmpty ||
-          _categories.isNotEmpty ||
+      (_titles != null ||
+          _uploaders != null ||
+          _categories != null ||
           settings.minimumLikeRatio > 0 ||
           settings.minimumPlayCount > 0 ||
           surface != RecommendationSurface.discovery &&
@@ -281,20 +271,14 @@ final class RecommendationFilter {
         video.duration.inSeconds < settings.minimumDurationSeconds) {
       return false;
     }
-    if (_titles.isNotEmpty) {
-      final title = video.title.toLowerCase();
-      if (_titles.any(title.contains)) return false;
-    }
+    if (_titles?.matches(video.title) == true) return false;
     // Non-video cards can use the author line for a navigation label.
-    if (_uploaders.isNotEmpty && video.recommendationCard?.isVideo != false) {
-      final name = video.author.toLowerCase();
-      if (_uploaders.any(name.contains)) return false;
+    if (_uploaders != null &&
+        video.recommendationCard?.isVideo != false &&
+        _uploaders.matches(video.author)) {
+      return false;
     }
     final category = video.categoryName ?? fallbackCategoryName;
-    if (_categories.isNotEmpty && category != null) {
-      final name = category.toLowerCase();
-      if (_categories.any(name.contains)) return false;
-    }
-    return true;
+    return category == null || _categories?.matches(category) != true;
   }
 }

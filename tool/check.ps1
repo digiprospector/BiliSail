@@ -53,9 +53,11 @@ try {
   if ($runLint) {
     & (Join-Path $PSScriptRoot 'test-pub-lockfile.ps1')
     & (Join-Path $PSScriptRoot 'test-ci-build-plan.ps1')
+    & (Join-Path $PSScriptRoot 'test-root-test-shards.ps1')
     & (Join-Path $PSScriptRoot 'test-build-dependency-command.ps1')
     & (Join-Path $PSScriptRoot 'test-build-optimization.ps1')
     & (Join-Path $PSScriptRoot 'test-windows-mux-toolchain.ps1')
+    & (Join-Path $PSScriptRoot 'test-windows-layered-sdk.ps1')
     Invoke-Check node @('--test', 'tool/test-release-ci-reuse.cjs')
     Invoke-Check python @('-m', 'unittest', 'discover', '-s', 'tool', '-p', 'test_bump_release_version.py')
     Invoke-Check node @('--test', 'tool/test-ci-trigger.cjs', 'tool/test-ci-cache-policy.cjs')
@@ -116,7 +118,11 @@ try {
     Invoke-Check python @((Join-Path $PSScriptRoot 'prepare-sqlite-assets.py'))
     $testArgs = @('test', '--no-pub')
     if ($TotalShards -gt 1) {
-      $testArgs += @('--total-shards', "$TotalShards", '--shard-index', "$ShardIndex")
+      . (Join-Path $PSScriptRoot 'root-test-shards.ps1')
+      $shards = @(Get-RootTestShards -Root $repoRoot -TotalShards $TotalShards)
+      $selected = $shards[$ShardIndex]
+      Write-Host "Root test shard $ShardIndex of $TotalShards assigned $($selected.Files.Count) files ($($selected.Bytes) bytes)."
+      $testArgs += $selected.Files.ToArray()
     }
     Invoke-Check flutter $testArgs
   }

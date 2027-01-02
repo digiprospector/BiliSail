@@ -11,6 +11,31 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../support/desktop_windowing.dart';
 
 void main() {
+  testWidgets('live SC retention can be enabled in danmaku settings', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [settingsRepositoryProvider.overrideWithValue(repository)],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SettingsScreen(category: SettingsCategory.danmaku),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.widgetWithText(SwitchListTile, '长期保留 SC（醒目留言）');
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(repository.value.keepLiveSuperChats, isTrue);
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+  });
+
   for (final inPlayer in [false, true]) {
     testWidgets(
       'style, filtering, offset and density save through both entrances (player: $inPlayer)',
@@ -46,7 +71,7 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        for (final title in ['隐藏滚动弹幕', '字体加粗', '合并重复弹幕', '屏蔽彩色弹幕']) {
+        for (final title in ['弹幕互动', '隐藏滚动弹幕', '字体加粗', '合并重复弹幕', '屏蔽彩色弹幕']) {
           final toggle = find.widgetWithText(SwitchListTile, title);
           await tester.ensureVisible(toggle);
           await tester.pumpAndSettle();
@@ -55,10 +80,11 @@ void main() {
         }
         expect(repository.value.danmakuScrollEnabled, isFalse);
         expect(repository.value.danmakuBold, isTrue);
+        expect(repository.value.danmakuInteractionEnabled, isTrue);
         expect(repository.value.danmakuMergeDuplicates, isTrue);
         expect(repository.value.danmakuBlockColored, isTrue);
         for (final entry in {
-          'danmaku-font': 'HarmonyOS Sans',
+          'danmaku-font': '系统默认',
           'danmaku-style': '描边',
         }.entries) {
           final dropdown = find.byKey(ValueKey(entry.key));
@@ -71,10 +97,7 @@ void main() {
           await tester.tap(find.text(entry.value).last);
           await tester.pumpAndSettle();
         }
-        expect(
-          repository.value.danmakuFont,
-          DanmakuFontPreference.harmonyOsSans,
-        );
+        expect(repository.value.danmakuFont, DanmakuFontPreference.system);
         expect(repository.value.danmakuStyle, DanmakuStylePreference.stroke);
         final offset = find.byKey(const ValueKey('danmaku-offset'));
         await tester.ensureVisible(offset);
@@ -150,12 +173,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final toggle = find.widgetWithText(SwitchListTile, '字体加粗');
+    final toggle = find.widgetWithText(SwitchListTile, '弹幕互动');
     await tester.ensureVisible(toggle);
     await tester.pumpAndSettle();
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(repository.value.danmakuBold, isFalse);
+    expect(repository.value.danmakuInteractionEnabled, isFalse);
     expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
     expect(find.text('设置保存失败，请重试'), findsOneWidget);
     final offset = find.byKey(const ValueKey('danmaku-offset'));

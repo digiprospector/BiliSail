@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../domain/content_filter.dart';
 import '../../../domain/recommendation_settings.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -63,6 +64,37 @@ final savedRecommendationsProvider = Provider<RecommendationSettings?>((ref) {
       ?.recommendations;
 });
 
+// Filtering must not hide rows or advance pagination for a failed write.
+final savedCommentFilterProvider = _savedFilter((s) => s.commentFilter);
+final savedDynamicFilterProvider = _savedFilter((s) => s.dynamicFilter);
+
+Provider<ContentFilter> _savedFilter(
+  ContentFilter Function(AppSettings) read,
+) => Provider((ref) {
+  ref.watch(settingsControllerProvider);
+  final saved = ref.read(settingsControllerProvider.notifier)._persisted;
+  return read(saved ?? ref.watch(settingsDefaultsProvider));
+});
+
+// Only prune retained messages once disabling retention has been saved.
+final savedKeepLiveSuperChatsProvider = Provider<bool>((ref) {
+  ref.watch(settingsControllerProvider);
+  return ref
+          .read(settingsControllerProvider.notifier)
+          ._persisted
+          ?.keepLiveSuperChats ??
+      false;
+});
+
+// Stop reads immediately on opt-out. Only start after loading or saving
+// succeeds, even though the switch itself updates optimistically.
+final clipboardLinksEnabledProvider = Provider<bool>((ref) {
+  final settings = ref.watch(settingsControllerProvider).asData?.value;
+  final saved = ref.read(settingsControllerProvider.notifier)._persisted;
+  return settings?.recognizeClipboardLinks == true &&
+      saved?.recognizeClipboardLinks == true;
+});
+
 final class SettingsController extends AsyncNotifier<AppSettings> {
   Future<void> _writeQueue = Future<void>.value();
   AppSettings? _persisted;
@@ -113,15 +145,18 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
 
   @override
   Future<AppSettings> build() async {
-    ++_revision;
+    final revision = ++_revision;
     _interfaceRevision = 0;
     await _writeQueue;
     var loaded = await ref.read(settingsRepositoryProvider).load();
+    // A slow startup read can finish after the user retried it.
+    if (!ref.mounted || revision != _revision) return loaded;
     iconRestoreFailed = false;
     try {
       final actual = await ref
           .read(appIconServiceProvider)
           .restore(loaded.appIcon);
+      if (!ref.mounted || revision != _revision) return loaded;
       if (actual != loaded.appIcon) {
         loaded = loaded.copyWith(appIcon: actual);
         await ref.read(settingsRepositoryProvider).save(loaded);
@@ -129,9 +164,10 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
     } on Exception {
       // An icon failure must not prevent the rest of the app from starting.
       // Settings exposes the failure and lets the user retry explicitly.
+      if (!ref.mounted || revision != _revision) return loaded;
       iconRestoreFailed = true;
     }
-    _persisted = loaded;
+    if (ref.mounted && revision == _revision) _persisted = loaded;
     return loaded;
   }
 
@@ -164,6 +200,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(theme: value));
   Future<void> setOrientation(AppOrientationPreference value) =>
       update((current) => current.copyWith(orientation: value));
+
+  Future<void> setFullScreenDirection(FullScreenDirection value) =>
+      update((current) => current.copyWith(fullScreenDirection: value));
   Future<void> setAppIcon(AppIconPreference value) async {
     await _updateSettings((current) => current, appIcon: value);
   }
@@ -183,6 +222,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(tvSafeInsetPercent: value));
   Future<void> setPredictiveBackEnabled(bool value) =>
       update((current) => current.copyWith(predictiveBackEnabled: value));
+  Future<void> setRecognizeClipboardLinks(bool value) =>
+      update((current) => current.copyWith(recognizeClipboardLinks: value));
   Future<void> setTransitionAnimations(bool value) =>
       update((current) => current.copyWith(transitionAnimations: value));
   Future<void> setCloseTabOnMiddleClick(bool value) =>
@@ -193,8 +234,21 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(closeTabOnDoubleClick: value));
   Future<void> setNavigationBarMode(NavigationBarMode value) =>
       update((current) => current.copyWith(navigationBarMode: value));
-  Future<void> setShowFeaturedNavigation(bool value) =>
-      update((current) => current.copyWith(showFeaturedNavigation: value));
+  Future<void> setHomeTabs(HomeTabChanges changes) => update((current) {
+    final hidden = current.hiddenHomeTabs.toSet();
+    for (final MapEntry(key: tab, value: visible)
+        in changes.visibility.entries) {
+      if (visible) {
+        hidden.remove(tab);
+      } else {
+        hidden.add(tab);
+      }
+    }
+    return current.copyWith(
+      hiddenHomeTabs: hidden,
+      homeTabOrder: current.homeTabOrder.updated(changes.orders),
+    );
+  });
   Future<void> setShowSidebarInPlaybackTabs(bool value) =>
       update((current) => current.copyWith(showSidebarInPlaybackTabs: value));
   Future<void> setFullTextTooltips(bool value) =>
@@ -315,6 +369,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
   );
   Future<void> setDanmakuEnabled(bool value) =>
       update((current) => current.copyWith(danmakuEnabled: value));
+  Future<void> setKeepLiveSuperChats(bool value) =>
+      update((current) => current.copyWith(keepLiveSuperChats: value));
   Future<void> setShowCollapsedProgress(bool value) =>
       update((current) => current.copyWith(showCollapsedProgress: value));
   Future<void> setQuickFavorite(bool value) =>
@@ -325,6 +381,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(playerControlsMode: value));
   Future<void> setPlayerDoubleTapAction(PlayerDoubleTapAction value) =>
       update((current) => current.copyWith(playerDoubleTapAction: value));
+  Future<void> setFeaturedOverlayMode(FeaturedOverlayMode value) =>
+      update((current) => current.copyWith(featuredOverlayMode: value));
   Future<void> setFeaturedOverlayBackgroundOpacity(double value) => update(
     (current) => current.copyWith(featuredOverlayBackgroundOpacity: value),
   );
@@ -350,6 +408,10 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(featuredAutoAdvance: value));
   Future<void> setBackgroundPlayback(bool value) =>
       update((current) => current.copyWith(backgroundPlayback: value));
+  Future<void> setWindowsMediaControls(bool value) => _updateSettings(
+    (current) => current.copyWith(windowsMediaControls: value),
+    commitsMediaControls: true,
+  );
 
   Future<void> setAllowAudioMixing(bool value) =>
       update((current) => current.copyWith(allowAudioMixing: value));
@@ -381,6 +443,12 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(preferredVideoCodec: value));
   Future<void> setMediaCdn(MediaCdnPreference value) =>
       update((current) => current.copyWith(mediaCdn: value));
+  Future<void> setSuperResolution(SuperResolution value) =>
+      update((current) => current.copyWith(superResolution: value));
+  Future<void> setAnimeOnlySuperResolution(bool value) =>
+      update((current) => current.copyWith(animeOnlySuperResolution: value));
+  Future<void> setFrameInterpolation(bool value) =>
+      update((current) => current.copyWith(frameInterpolation: value));
   Future<void> setVideoDecoding(VideoDecodingPreference value) =>
       update((current) => current.copyWith(videoDecoding: value));
   Future<void> setWindowsHdrSwitch(WindowsHdrSwitch value) => _updateSettings(
@@ -389,6 +457,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
   );
   Future<void> setAndroidVideoOutput(AndroidVideoOutputPreference value) =>
       update((current) => current.copyWith(androidVideoOutput: value));
+
+  Future<void> setNativeVideoLayer(bool value) =>
+      update((current) => current.copyWith(nativeVideoLayer: value));
   Future<void> setDefaultPlaybackRate(double value) =>
       update((current) => current.copyWith(defaultPlaybackRate: value));
   Future<void> setPlaybackRates(List<double> values) => update(
@@ -429,6 +500,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((c) => c.copyWith(danmakuBold: value));
   Future<void> setDanmakuStyle(DanmakuStylePreference value) =>
       update((c) => c.copyWith(danmakuStyle: value));
+  Future<void> setDanmakuInteractionEnabled(bool value) =>
+      update((c) => c.copyWith(danmakuInteractionEnabled: value));
   Future<void> setDanmakuMergeDuplicates(bool value) =>
       update((c) => c.copyWith(danmakuMergeDuplicates: value));
   Future<void> setDanmakuBlockColored(bool value) =>
@@ -439,8 +512,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((c) => c.copyWith(danmakuOffset: value));
   Future<void> setDanmakuBlockedWords(List<String> value) =>
       update((current) => current.copyWith(danmakuBlockedWords: value));
-  Future<void> setSubtitlesEnabled(bool value) =>
-      update((current) => current.copyWith(subtitlesEnabled: value));
+  Future<void> setSubtitlePreference(SubtitlePreference value) =>
+      update((current) => current.copyWith(subtitlePreference: value));
   Future<void> setSubtitleFontScale(double value) =>
       update((current) => current.copyWith(subtitleFontScale: value));
   Future<void> setSubtitleBackgroundOpacity(double value) =>
@@ -468,6 +541,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       shortcuts: defaults.shortcuts,
       commitsInterface: true,
       commitsHdr: true,
+      commitsMediaControls: true,
       appIcon:
           ref.read(appIconServiceProvider).surface == AppIconSurface.unsupported
           ? null
@@ -487,6 +561,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
     AppIconPreference? appIcon,
     bool commitsInterface = false,
     bool commitsHdr = false,
+    bool commitsMediaControls = false,
   }) async {
     if (_setupWrite case final pending?) await pending;
     final previous = state.asData?.value ?? await future;
@@ -498,6 +573,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
     final revision = ++_revision;
     final writesHdr =
         commitsHdr || next.windowsHdrSwitch != previous.windowsHdrSwitch;
+    final writesMediaControls =
+        commitsMediaControls ||
+        next.windowsMediaControls != previous.windowsMediaControls;
     final writesInterface =
         commitsInterface ||
         next.androidInterfaceMode != previous.androidInterfaceMode;
@@ -508,6 +586,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
         appIcon: visible.appIcon,
         // A failed preference write must not blank the user's monitor.
         windowsHdrSwitch: visible.windowsHdrSwitch,
+        // Never publish media metadata for an unsaved opt-in.
+        windowsMediaControls: visible.windowsMediaControls,
         androidInterfaceMode: writesInterface
             ? next.androidInterfaceMode
             : visible.androidInterfaceMode,
@@ -531,6 +611,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
         windowsHdrSwitch: writesHdr
             ? next.windowsHdrSwitch
             : _persisted?.windowsHdrSwitch,
+        windowsMediaControls: writesMediaControls
+            ? next.windowsMediaControls
+            : _persisted?.windowsMediaControls,
         androidInterfaceMode: writesInterface
             ? next.androidInterfaceMode
             : _persisted?.androidInterfaceMode,
@@ -555,6 +638,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
           state.requireValue.copyWith(
             appIcon: persisted.appIcon,
             windowsHdrSwitch: persisted.windowsHdrSwitch,
+            windowsMediaControls: persisted.windowsMediaControls,
           ),
         );
         if (appIcon != null) iconRestoreFailed = false;

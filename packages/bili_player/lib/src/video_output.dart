@@ -1,3 +1,10 @@
+import '../video_enhancements.dart';
+
+/// Optional rendering controls scoped to the currently attached surface.
+abstract interface class EnhancedVideoOutput {
+  void setEnhancements(Object owner, VideoEnhancements value);
+}
+
 /// The presentation lifecycle of a video output, independent of playback.
 ///
 /// The engine owns the output. Attaching or detaching a view must not play,
@@ -27,6 +34,8 @@ abstract interface class VideoOutputSource {
 /// Optional identity of a native output that can supply completed video frames.
 /// Consumers must recheck it after a source change. No ownership is transferred.
 abstract interface class PictureInPictureOutput {
+  /// Restore a compatible video producer before the system takes its first frame.
+  Future<void> preparePictureInPicture();
   int? get pictureInPictureHandle;
 }
 

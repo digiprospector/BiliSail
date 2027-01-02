@@ -8,7 +8,6 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -16,7 +15,9 @@ import '../../../core/platform/window_size_policy.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../shared/ui/bili_icons.dart';
+import '../../../shared/ui/bili_theme.dart';
 import '../../../shared/ui/television_text_field.dart';
+import '../../../shared/ui/text_field_scroll_boundary.dart';
 import '../application/search_discovery_controller.dart';
 import 'search_discovery_panel.dart';
 
@@ -158,9 +159,10 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final television = TelevisionScope.active(context);
+      final theme = Theme.of(context);
       final useSearchPage = _useSearchPage =
           television ||
-          WindowSizePolicy.isMobile(Theme.of(context).platform) ||
+          WindowSizePolicy.isMobile(theme.platform) ||
           (!widget.integrated &&
               constraints.maxWidth < WindowSizePolicy.expandedWidth);
       if (useSearchPage && _open) {
@@ -190,9 +192,9 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
       final pill = widget.integrated
           ? OutlineInputBorder(
               borderRadius: BorderRadius.circular(20),
-              borderSide: BorderSide(
-                color: Theme.of(context).colorScheme.outlineVariant,
-              ),
+              borderSide:
+                  theme.inputDecorationTheme.enabledBorder?.borderSide ??
+                  BorderSide(color: theme.colorScheme.outlineVariant),
             )
           : null;
       final tools = Row(
@@ -210,7 +212,7 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
                     bindings: {
                       const SingleActivator(LogicalKeyboardKey.escape): _close,
                     },
-                    child: _SearchFieldScrollBoundary(
+                    child: TextFieldScrollBoundary(
                       child: LayoutBuilder(
                         builder: (context, field) {
                           final hint =
@@ -238,15 +240,14 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
                                     ? searchButton
                                     : null,
                                 fillColor: widget.integrated
-                                    ? Theme.of(context).colorScheme.surface
+                                    ? theme.inputDecorationTheme.fillColor ??
+                                          theme.colorScheme.surface
                                     : null,
                                 filled: widget.integrated ? true : null,
                                 enabledBorder: pill,
                                 focusedBorder: pill?.copyWith(
                                   borderSide: BorderSide(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .primary,
+                                    color: theme.colorScheme.primary,
                                   ),
                                 ),
                                 isDense: true,
@@ -437,7 +438,7 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
               child: Material(
                 elevation: 8,
                 shadowColor: Colors.black26,
-                color: Theme.of(context).colorScheme.surface,
+                color: BiliSurfaces.of(context).popup,
                 borderRadius: BorderRadius.circular(12),
                 clipBehavior: Clip.antiAlias,
                 child: SearchDiscoveryPanel(
@@ -554,27 +555,6 @@ final class _SearchHeaderLayout extends MultiChildLayoutDelegate {
       integrated != oldDelegate.integrated ||
       alignNavigationLeft != oldDelegate.alignNavigationLeft ||
       expansion != oldDelegate.expansion;
-}
-
-final class _SearchFieldScrollBoundary extends SingleChildRenderObjectWidget {
-  const _SearchFieldScrollBoundary({required super.child});
-
-  @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderSearchFieldScrollBoundary();
-}
-
-final class _RenderSearchFieldScrollBoundary extends RenderProxyBox {
-  @override
-  void showOnScreen({
-    RenderObject? descendant,
-    Rect? rect,
-    Duration duration = Duration.zero,
-    Curve curve = Curves.ease,
-  }) {
-    // The entry is already visible when tapped. Let the field scroll its own
-    // text, but keep caret reveal requests out of the page's nested scroll view.
-  }
 }
 
 final class _SearchPage extends StatefulWidget {

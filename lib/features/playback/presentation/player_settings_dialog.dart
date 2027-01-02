@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/ui/app_dialog.dart';
+import '../../../shared/ui/full_screen_direction_setting.dart';
+import '../../../shared/ui/settings_group.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../shared/ui/television_step_slider.dart';
 import '../../../shared/ui/video_continuation_setting.dart';
@@ -25,15 +27,25 @@ Future<void> showPlayerSettings(
   BuildContext context, {
   int tab = 0,
   PlaybackSession? session,
+  ValueNotifier<FullScreenDirection>? directionOverride,
 }) => showAppDialog<void>(
   context: context,
-  builder: (_) => _PlayerSettingsDialog(tab: tab, session: session),
+  builder: (_) => _PlayerSettingsDialog(
+    tab: tab,
+    session: session,
+    directionOverride: directionOverride,
+  ),
 );
 
 class _PlayerSettingsDialog extends ConsumerStatefulWidget {
-  const _PlayerSettingsDialog({required this.tab, this.session});
+  const _PlayerSettingsDialog({
+    required this.tab,
+    this.session,
+    this.directionOverride,
+  });
   final int tab;
   final PlaybackSession? session;
+  final ValueNotifier<FullScreenDirection>? directionOverride;
   @override
   ConsumerState<_PlayerSettingsDialog> createState() =>
       _PlayerSettingsDialogState();
@@ -164,6 +176,20 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                   children: [
                     ListView(
                       children: [
+                        if (widget.directionOverride case final direction?)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: ValueListenableBuilder(
+                              valueListenable: direction,
+                              builder: (_, value, _) =>
+                                  FullScreenDirectionSetting(
+                                    value: value,
+                                    globalDirection: s.fullScreenDirection,
+                                    onChanged: (choice) =>
+                                        direction.value = choice,
+                                  ),
+                            ),
+                          ),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           child: PlayerControlsModeSetting(
@@ -182,6 +208,39 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                             ),
                           ),
                         ),
+                        if (widget.session case final session?
+                            when session.supportsVideoEnhancements)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: ListenableBuilder(
+                              listenable: session,
+                              builder: (context, _) => SettingChoice(
+                                title: '当前视频超分辨率',
+                                subtitle: '仅本次播放有效，切换视频或分集后恢复全局设置。',
+                                value:
+                                    session.videoEnhancements.superResolution,
+                                choices: const {
+                                  SuperResolution.off: '关闭',
+                                  SuperResolution.efficiency: '效率',
+                                  SuperResolution.quality: '画质',
+                                },
+                                onChanged: session.setCurrentSuperResolution,
+                              ),
+                            ),
+                          ),
+                        if (widget.session?.supportsVideoEnhancements ?? true)
+                          SwitchListTile(
+                            title: const Text('插帧（实验性）'),
+                            subtitle: const Text(
+                              '全局设置，仅在支持显示同步的 SDR 点播画面中混合相邻帧。',
+                            ),
+                            value: s.frameInterpolation,
+                            onChanged: (value) => unawaited(
+                              _update(
+                                (c) => c.copyWith(frameInterpolation: value),
+                              ),
+                            ),
+                          ),
                         _switch(
                           '自动播放',
                           s.autoPlay,
@@ -192,6 +251,18 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                           s.featuredAutoPlay,
                           (c, v) => c.copyWith(featuredAutoPlay: v),
                         ),
+                        if (!TelevisionScope.active(context))
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: FeaturedOverlayModeSetting(
+                              value: s.featuredOverlayMode,
+                              onChanged: (mode) => unawaited(
+                                _update(
+                                  (c) => c.copyWith(featuredOverlayMode: mode),
+                                ),
+                              ),
+                            ),
+                          ),
                         SwitchListTile(
                           title: const Text('自动跳过官方片头／片尾'),
                           subtitle: const Text(
@@ -274,7 +345,7 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                           (c, v) => c.copyWith(showCollapsedProgress: v),
                         ),
                         _switch(
-                          '记住播放进度（本地优先，云端补充）',
+                          '记住播放进度（登录后优先云端）',
                           s.resumePlayback,
                           (c, v) => c.copyWith(resumePlayback: v),
                         ),
@@ -510,10 +581,17 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                     ),
                     ListView(
                       children: [
-                        _switch(
-                          '默认开启字幕',
-                          s.subtitlesEnabled,
-                          (c, v) => c.copyWith(subtitlesEnabled: v),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: SettingChoice<SubtitlePreference>(
+                            title: '自动开启字幕',
+                            value: s.subtitlePreference,
+                            choices: SubtitlePreference.choices,
+                            menu: true,
+                            onChanged: (v) => unawaited(
+                              _update((c) => c.copyWith(subtitlePreference: v)),
+                            ),
+                          ),
                         ),
                         ListTile(
                           title: const Text('字幕字体'),
@@ -524,8 +602,6 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                               for (final entry in {
                                 SubtitleFontPreference.interface: '跟随界面字体',
                                 SubtitleFontPreference.system: '系统默认',
-                                SubtitleFontPreference.harmonyOsSans:
-                                    'HarmonyOS Sans',
                                 SubtitleFontPreference.douyinSans: '抖音美好体',
                                 if (s.subtitleFont ==
                                     SubtitleFontPreference.installed)

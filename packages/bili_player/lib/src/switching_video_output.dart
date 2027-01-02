@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import '../video_enhancements.dart';
 import 'video_composition.dart';
 import 'video_output.dart';
 
@@ -15,9 +16,17 @@ final class SwitchingVideoOutput
         FlutterVideoOutput,
         PictureInPictureOutput,
         SystemHdrOutput,
+        EnhancedVideoOutput,
         VideoFrameReadiness,
         VideoFrameExporter,
         NativeVideoFrameCapture {
+  @override
+  Future<void> preparePictureInPicture() async {
+    if (_output.value case PictureInPictureOutput output) {
+      await output.preparePictureInPicture();
+    }
+  }
+
   @override
   int? get pictureInPictureHandle => switch (_output.value) {
     PictureInPictureOutput output => output.pictureInPictureHandle,
@@ -125,6 +134,7 @@ final class SwitchingVideoOutput
 
   Object? _owner;
   bool _autoSwitchSystemHdr = false;
+  VideoEnhancements _enhancements = noVideoEnhancements;
   ({double width, double height, double dpr})? _viewport;
 
   @override
@@ -161,6 +171,9 @@ final class SwitchingVideoOutput
     }
     if (_owner case final owner?) {
       output?.attach(owner);
+      if (output case EnhancedVideoOutput enhanced) {
+        enhanced.setEnhancements(owner, _enhancements);
+      }
       if (output case SystemHdrOutput hdr) {
         hdr.setAutoSwitchSystemHdr(owner, _autoSwitchSystemHdr);
       }
@@ -181,8 +194,18 @@ final class SwitchingVideoOutput
     if (_owner case final previous?) _output.value?.detach(previous);
     _owner = owner;
     _autoSwitchSystemHdr = false;
+    _enhancements = noVideoEnhancements;
     _viewport = null;
     _output.value?.attach(owner);
+  }
+
+  @override
+  void setEnhancements(Object owner, VideoEnhancements value) {
+    if (!identical(owner, _owner)) return;
+    _enhancements = value;
+    if (_output.value case EnhancedVideoOutput output) {
+      output.setEnhancements(owner, value);
+    }
   }
 
   @override

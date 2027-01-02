@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../settings/application/settings_controller.dart';
 import '../domain/live_repository.dart';
 import '../domain/live_chat_repository.dart';
 import '../domain/live_room.dart';
@@ -45,6 +46,8 @@ final class LiveState {
     this.chatMessage,
     this.chatUpdatedAt,
     this.superChats = const [],
+    this.activeSuperChats = const [],
+    this.deletedSuperChatIds = const {},
     this.superChatLoading = false,
     this.superChatMessage,
     this.connectionPhase = LiveConnectionPhase.idle,
@@ -59,7 +62,11 @@ final class LiveState {
   final String? roomMessage, chatMessage;
   final List<LiveChatMessage> messages;
   final DateTime? chatUpdatedAt;
+
+  /// The SC tab may retain expired messages. Chat only shows active ones.
   final List<LiveSuperChatMessage> superChats;
+  final List<LiveSuperChatMessage> activeSuperChats;
+  final Set<String> deletedSuperChatIds;
   final bool superChatLoading;
   final String? superChatMessage;
   final LiveConnectionPhase connectionPhase;
@@ -79,6 +86,8 @@ final class LiveState {
     bool clearChatMessage = false,
     DateTime? chatUpdatedAt,
     List<LiveSuperChatMessage>? superChats,
+    List<LiveSuperChatMessage>? activeSuperChats,
+    Set<String>? deletedSuperChatIds,
     bool? superChatLoading,
     String? superChatMessage,
     bool clearSuperChatMessage = false,
@@ -97,6 +106,8 @@ final class LiveState {
     chatMessage: clearChatMessage ? null : chatMessage ?? this.chatMessage,
     chatUpdatedAt: chatUpdatedAt ?? this.chatUpdatedAt,
     superChats: superChats ?? this.superChats,
+    activeSuperChats: activeSuperChats ?? this.activeSuperChats,
+    deletedSuperChatIds: deletedSuperChatIds ?? this.deletedSuperChatIds,
     superChatLoading: superChatLoading ?? this.superChatLoading,
     superChatMessage: clearSuperChatMessage
         ? null
@@ -131,12 +142,13 @@ class LiveController extends Notifier<LiveState> {
   RequestCancellation? _roomRead, _chatRead, _superChatRead;
   Timer? _chatTimer, _superChatExpiryTimer;
   DateTime? _superChatExpiryAt;
+  bool _keepSuperChats = false;
   RequestCancellation? _realtimeRead;
   StreamSubscription<List<LiveRealtimeEvent>>? _realtimeSubscription;
   StreamController<List<LiveChatMessage>>? _danmakuEmitter;
   int _realtimeVersion = 0, _liveSequence = 0;
   final Map<String, int> _realtimeSuperChats = {};
-  final Map<String, int> _deletedSuperChats = {};
+  final Set<String> _deletedSuperChats = {};
   final Map<String, ({DateTime? start, DateTime end})> _superChatTimes = {};
   final Set<String> _receivedChatKeys = {};
   // Insertion order is the chat order between history refreshes. Keep this
@@ -154,6 +166,10 @@ class LiveController extends Notifier<LiveState> {
     ref.watch(authControllerProvider);
     _danmakuEmitter = ref.watch(_liveDanmakuEmitterProvider(requestedId));
     _cancel();
+    ref.listen(savedKeepLiveSuperChatsProvider, (previous, keep) {
+      _keepSuperChats = keep;
+      if (previous != null && !keep) _pruneExpiredSuperChats();
+    }, fireImmediately: true);
     if (_active) _startChatTimer();
     final generation = ++_generation;
     ref.onDispose(() {
@@ -190,8 +206,7 @@ class LiveController extends Notifier<LiveState> {
     _superChatRead = null;
     _chatTimer?.cancel();
     _chatTimer = null;
-    _superChatExpiryTimer?.cancel();
-    _superChatExpiryTimer = null;
+    _cancelSuperChatExpiry();
     ++_roomVersion;
     ++_chatVersion;
     ++_superChatVersion;
@@ -217,8 +232,7 @@ class LiveController extends Notifier<LiveState> {
       _chatRead = null;
       _superChatRead?.cancel();
       _superChatRead = null;
-      _superChatExpiryTimer?.cancel();
-      _superChatExpiryTimer = null;
+      _cancelSuperChatExpiry();
       ++_chatVersion;
       ++_superChatVersion;
       state = state.copyWith(
@@ -256,15 +270,13 @@ class LiveController extends Notifier<LiveState> {
     _viewerSnapshotAt = null;
     _viewerRefreshSuppressed = false;
     _realtimeSuperChats.clear();
-    _deletedSuperChats.clear();
     _receivedChatKeys.clear();
     _roomRead?.cancel();
     _chatRead?.cancel();
     _superChatRead?.cancel();
     _chatRead = null;
     _superChatRead = null;
-    _superChatExpiryTimer?.cancel();
-    _superChatExpiryTimer = null;
+    _cancelSuperChatExpiry();
     final read = RequestCancellation();
     _roomRead = read;
     final version = ++_roomVersion;
@@ -286,7 +298,16 @@ class LiveController extends Notifier<LiveState> {
         return;
       }
       _chatIndex.clear();
-      state = LiveState(room: room);
+      final sameRoom = state.room?.id == room.id;
+      if (!sameRoom) _superChatTimes.clear();
+      final retain = _keepSuperChats && sameRoom;
+      if (!retain) _deletedSuperChats.clear();
+      state = LiveState(
+        room: room,
+        superChats: retain ? state.superChats : const [],
+        activeSuperChats: retain ? state.activeSuperChats : const [],
+        deletedSuperChatIds: retain ? state.deletedSuperChatIds : const {},
+      );
       if (_active) {
         unawaited(_reportEntry());
         _startRealtime();
@@ -557,13 +578,14 @@ class LiveController extends Notifier<LiveState> {
       final previous = {
         for (final message in state.superChats) message.id: message,
       };
-      final unique = <String, LiveSuperChatMessage>{};
+      // Active-only snapshots omit expired messages. Keep insertion order so
+      // repeated snapshots don't displace newer entries at the size limit.
+      final unique = <String, LiveSuperChatMessage>{
+        if (_keepSuperChats) ...previous,
+      };
       for (final incomingMessage in incoming.take(maxSuperChats)) {
         final message = _resolveSuperChatTiming(incomingMessage, now);
-        if (_deletedSuperChats.containsKey(message.id)) continue;
-        if (message.expiresAt case final expiry?) {
-          if (!expiry.isAfter(now)) continue;
-        }
+        if (!_showSuperChat(message, now)) continue;
         final old = previous[message.id];
         unique[message.id] = old != null && _sameSuperChat(old, message)
             ? old
@@ -573,8 +595,9 @@ class LiveController extends Notifier<LiveState> {
       // it was in flight must win over missing/stale HTTP snapshot entries.
       for (final message in state.superChats) {
         if ((_realtimeSuperChats[message.id] ?? 0) > sequence &&
-            !_deletedSuperChats.containsKey(message.id) &&
-            (message.expiresAt?.isAfter(now) ?? true)) {
+            _showSuperChat(message, now)) {
+          // A full snapshot must not evict a newer socket arrival.
+          if (_keepSuperChats) unique.remove(message.id);
           unique[message.id] = message;
         }
       }
@@ -584,11 +607,13 @@ class LiveController extends Notifier<LiveState> {
       );
       final changed = !_sameList(state.superChats, retained, _sameSuperChat);
       if (changed || state.superChatLoading || state.superChatMessage != null) {
-        state = state.copyWith(
+        final next = state.copyWith(
           superChatLoading: false,
           clearSuperChatMessage: true,
-          superChats: changed ? List.unmodifiable(retained) : null,
         );
+        state = changed
+            ? _withSuperChats(next, List.unmodifiable(retained), now)
+            : next;
       }
       _scheduleSuperChatExpiry();
     } on AppFailure catch (error) {
@@ -688,6 +713,7 @@ class LiveController extends Notifier<LiveState> {
   void _acceptRealtime(List<LiveRealtimeEvent> batch) {
     var next = state;
     Map<String, LiveSuperChatMessage>? superChats;
+    var withdrawalsChanged = false;
     var chatsChanged = false;
     var superChatsChanged = false;
     final danmaku = <LiveChatMessage>[];
@@ -718,10 +744,7 @@ class LiveController extends Notifier<LiveState> {
           }
         case LiveSuperChatReceived(:final message):
           final timed = _resolveSuperChatTiming(message, now);
-          if (_deletedSuperChats.containsKey(message.id) ||
-              !(timed.expiresAt?.isAfter(now) ?? true)) {
-            continue;
-          }
+          if (!_showSuperChat(timed, now)) continue;
           final messages = superChats ??= {
             for (final item in state.superChats) item.id: item,
           };
@@ -737,7 +760,7 @@ class LiveController extends Notifier<LiveState> {
             };
             if (messages.remove(id) != null) superChatsChanged = true;
             _realtimeSuperChats.remove(id);
-            _deletedSuperChats[id] = _liveSequence;
+            if (_deletedSuperChats.add(id)) withdrawalsChanged = true;
           }
         case LiveRoomStatusChanged(:final isLive):
           final room = next.room;
@@ -803,23 +826,32 @@ class LiveController extends Notifier<LiveState> {
       }
       next = next.copyWith(messages: List.unmodifiable(_chatIndex.values));
     }
+    while (_deletedSuperChats.length > maxSuperChats * 2) {
+      _deletedSuperChats.remove(_deletedSuperChats.first);
+    }
+    // Only a retained reading window can show SC outside the latest 100.
+    // Other withdrawals only need to suppress stale snapshots internally.
+    if (_keepSuperChats && withdrawalsChanged) {
+      next = next.copyWith(
+        deletedSuperChatIds: Set.unmodifiable(_deletedSuperChats),
+      );
+    }
     if (superChatsChanged && superChats != null) {
       final live = superChats.values
-          .where((message) => message.expiresAt?.isAfter(now) ?? true)
+          .where((message) => _showSuperChat(message, now))
           .toList();
-      next = next.copyWith(
-        superChats: List.unmodifiable(
+      next = _withSuperChats(
+        next,
+        List.unmodifiable(
           live.skip((live.length - maxSuperChats).clamp(0, live.length)),
         ),
+        now,
       );
     }
     if (danmaku.isNotEmpty) next = next.copyWith(chatUpdatedAt: now);
     if (!identical(next, state)) state = next;
     while (_realtimeSuperChats.length > maxSuperChats) {
       _realtimeSuperChats.remove(_realtimeSuperChats.keys.first);
-    }
-    while (_deletedSuperChats.length > maxSuperChats * 2) {
-      _deletedSuperChats.remove(_deletedSuperChats.keys.first);
     }
     while (_receivedChatKeys.length > maxChatMessages) {
       _receivedChatKeys.remove(_receivedChatKeys.first);
@@ -891,15 +923,36 @@ class LiveController extends Notifier<LiveState> {
     popularity: room.popularity,
   );
 
+  bool _showSuperChat(LiveSuperChatMessage message, DateTime now) =>
+      !_deletedSuperChats.contains(message.id) &&
+      (_keepSuperChats || (message.expiresAt?.isAfter(now) ?? true));
+
+  LiveState _withSuperChats(
+    LiveState base,
+    List<LiveSuperChatMessage> messages,
+    DateTime now,
+  ) {
+    bool active(LiveSuperChatMessage message) =>
+        message.expiresAt?.isAfter(now) ?? true;
+    final visible = messages.every(active)
+        ? messages
+        : List<LiveSuperChatMessage>.unmodifiable(messages.where(active));
+    final history = _keepSuperChats ? messages : visible;
+    if (identical(history, base.superChats) &&
+        _sameList(base.activeSuperChats, visible, identical)) {
+      return base;
+    }
+    return base.copyWith(superChats: history, activeSuperChats: visible);
+  }
+
   void _pruneExpiredSuperChats() {
     if (!ref.mounted) return;
-    final now = ref.read(liveClockProvider)();
-    final live = state.superChats
-        .where((message) => message.expiresAt?.isAfter(now) ?? true)
-        .toList(growable: false);
-    if (live.length != state.superChats.length) {
-      state = state.copyWith(superChats: List.unmodifiable(live));
-    }
+    final next = _withSuperChats(
+      state,
+      state.superChats,
+      ref.read(liveClockProvider)(),
+    );
+    if (!identical(next, state)) state = next;
     _scheduleSuperChatExpiry();
   }
 
@@ -932,11 +985,17 @@ class LiveController extends Notifier<LiveState> {
     return message.withTiming(start, end);
   }
 
+  void _cancelSuperChatExpiry() {
+    _superChatExpiryTimer?.cancel();
+    _superChatExpiryTimer = null;
+    _superChatExpiryAt = null;
+  }
+
   void _scheduleSuperChatExpiry() {
     if (!_active || !ref.mounted) return;
     final now = ref.read(liveClockProvider)();
     DateTime? earliest;
-    for (final message in state.superChats) {
+    for (final message in state.activeSuperChats) {
       final expiry = message.expiresAt;
       if (expiry != null && (earliest == null || expiry.isBefore(earliest))) {
         earliest = expiry;
@@ -946,8 +1005,7 @@ class LiveController extends Notifier<LiveState> {
         (_superChatExpiryTimer?.isActive ?? false)) {
       return;
     }
-    _superChatExpiryTimer?.cancel();
-    _superChatExpiryTimer = null;
+    _cancelSuperChatExpiry();
     _superChatExpiryAt = earliest;
     if (earliest != null) {
       final delay = earliest.difference(now);

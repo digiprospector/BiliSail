@@ -129,6 +129,38 @@ void main() {
   });
 
   test(
+    'failed enhancement save rolls back without changing other options',
+    () async {
+      final repository = _DeferredSettingsRepository();
+      final container = ProviderContainer(
+        overrides: [settingsRepositoryProvider.overrideWithValue(repository)],
+      );
+      addTearDown(container.dispose);
+      await container.read(settingsControllerProvider.future);
+      final controller = container.read(settingsControllerProvider.notifier);
+      final save = controller.setSuperResolution(SuperResolution.efficiency);
+      await Future<void>.delayed(Duration.zero);
+      repository.completeNext();
+      await save;
+      final failed = expectLater(
+        controller.setFrameInterpolation(true),
+        throwsStateError,
+      );
+      await Future<void>.delayed(Duration.zero);
+      repository.failNext();
+      await failed;
+      final current = container.read(settingsControllerProvider).requireValue;
+      expect(current.superResolution, SuperResolution.efficiency);
+      expect(current.frameInterpolation, isFalse);
+      final reset = controller.resetToDefaults();
+      await Future<void>.delayed(Duration.zero);
+      repository.completeNext();
+      await reset;
+      expect(repository.stored.superResolution, SuperResolution.off);
+    },
+  );
+
+  test(
     'official PGC auto skip saves, rolls back failed changes and resets',
     () async {
       final repository = _DeferredSettingsRepository();
@@ -727,7 +759,7 @@ void main() {
         (current) => current.copyWith(
           defaultVolume: -10,
           danmakuBlockedWords: [' x ', 'x'],
-          subtitlesEnabled: true,
+          subtitlePreference: SubtitlePreference.skipAi,
           sponsorBlockMode: SponsorBlockMode.manual,
         ),
       );
@@ -735,6 +767,7 @@ void main() {
       expect(visible.defaultVolume, 0);
       expect(visible.danmakuBlockedWords, ['x']);
       expect(visible.subtitlesEnabled, isTrue);
+      expect(visible.subtitlePreference, SubtitlePreference.skipAi);
       expect(visible.sponsorBlockMode, SponsorBlockMode.manual);
       await Future<void>.delayed(Duration.zero);
       repository.completeNext();
@@ -743,7 +776,19 @@ void main() {
       final reloaded = await container.read(settingsControllerProvider.future);
       expect(reloaded.defaultVolume, 0);
       expect(reloaded.danmakuBlockedWords, ['x']);
+      expect(reloaded.subtitlePreference, SubtitlePreference.skipAi);
       expect(reloaded.sponsorBlockMode, SponsorBlockMode.manual);
+      final change = controller.setSubtitlePreference(SubtitlePreference.off);
+      await Future<void>.delayed(Duration.zero);
+      repository.failNext();
+      await expectLater(change, throwsStateError);
+      expect(
+        container
+            .read(settingsControllerProvider)
+            .requireValue
+            .subtitlePreference,
+        SubtitlePreference.skipAi,
+      );
     },
   );
 }

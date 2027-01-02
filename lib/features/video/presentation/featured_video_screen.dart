@@ -29,6 +29,7 @@ import '../../../domain/video.dart';
 import '../../../shared/ui/content_link_scope.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_transitions.dart';
+import '../../../shared/ui/comments_panel.dart';
 import '../../../shared/ui/featured_navigation_scope.dart';
 import '../../../shared/ui/featured_paging_scope.dart';
 import '../../../shared/ui/featured_selection_scope.dart';
@@ -38,9 +39,12 @@ import '../../../shared/ui/playback_split_layout.dart';
 import '../../../shared/ui/player_picture.dart';
 import '../../../shared/ui/scrollable_wheel_listener.dart';
 import '../../../shared/ui/state_view.dart';
+import '../../comments/application/comments_controller.dart';
 import '../../feed/application/featured_feed_controller.dart';
 import '../../playback/application/playback_manager.dart';
 import '../../playback/application/playback_session.dart';
+import '../../settings/application/settings_controller.dart';
+import '../../settings/domain/app_settings.dart';
 import '../application/video_controller.dart';
 import '../application/video_extras_controller.dart';
 import '../application/featured_video_preparation.dart';
@@ -56,7 +60,7 @@ enum _Info { description, comments }
 
 const _pageScrollThreshold = 24.0;
 
-class FeaturedVideoScreen extends StatelessWidget {
+class FeaturedVideoScreen extends ConsumerWidget {
   const FeaturedVideoScreen({
     super.key,
     required this.createController,
@@ -84,17 +88,29 @@ class FeaturedVideoScreen extends StatelessWidget {
   final ContentLink seedLink;
   final RecommendationPlaybackContext? seedAttribution;
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, bounds) =>
-        _FeaturedVideoViewer(screen: this, bounds: bounds),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(
+      settingsControllerProvider.select(
+        (s) => s.value?.featuredOverlayMode ?? FeaturedOverlayMode.shown,
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, bounds) =>
+          _FeaturedVideoViewer(screen: this, bounds: bounds, overlayMode: mode),
+    );
+  }
 }
 
 class _FeaturedVideoViewer extends ConsumerStatefulWidget {
-  const _FeaturedVideoViewer({required this.screen, required this.bounds});
+  const _FeaturedVideoViewer({
+    required this.screen,
+    required this.bounds,
+    required this.overlayMode,
+  });
 
   final FeaturedVideoScreen screen;
   final BoxConstraints bounds;
+  final FeaturedOverlayMode overlayMode;
 
   bool get wide => bounds.maxWidth >= screen.splitWidth;
 
@@ -240,7 +256,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
     _step,
   ).copyWith(scrollbars: false);
   final _visitedParts = <(VideoId, String?)>{};
-  bool _showVideoOverlays = true;
+  // The eye button overrides the preference for this viewer, across clips.
+  late bool _showVideoOverlays =
+      widget.overlayMode != FeaturedOverlayMode.hidden;
   Object? _fullScreenRequest;
   bool get _fullScreen => _fullScreenRequest != null;
   // The workspace may be narrower than the route (e.g. with a sidebar).
@@ -249,6 +267,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
   bool get _wide => _viewport.width >= (_television ? 850 : screen.splitWidth);
   _FeaturedTouchDrag? _touchDrag;
   _Info? panel;
+  ({String aid, String scope, int epoch})? _commentsKey;
+  CommentsPanelStorage? _commentsStorage;
   Timer? wheelIdle;
   double wheelDelta = 0;
   int? _stepTarget;
@@ -294,6 +314,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
   @override
   void didUpdateWidget(_FeaturedVideoViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.overlayMode != widget.overlayMode) {
+      _showVideoOverlays = widget.overlayMode != FeaturedOverlayMode.hidden;
+    }
     if (oldWidget.wide && !widget.wide && panel != null) _cancelPaging();
   }
 
@@ -305,6 +328,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
       _clearSwipePreview();
       _preparingSession?.clearFeaturedVisits(this);
       _visitedParts.clear();
+      _commentsKey = null;
+      _commentsStorage = null;
       refreshRevision = feed.refreshRevision;
       seedPositionPending = false;
       _direction = 1;
@@ -549,6 +574,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
     });
   }
 
+  void _toggleDescription() => _toggle(_Info.description);
+  void _toggleComments() => _toggle(_Info.comments);
+
   void _toggle(_Info kind) {
     setState(() => panel = panel == kind ? null : kind);
     if (panel != null && (!_wide || _television)) _cancelPaging();
@@ -615,6 +643,28 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
     return false;
   }
 
+  // Keep one controller across panel dismissal, description and fullscreen.
+  // The list itself unmounts so it cannot page or handle input while hidden.
+  void _retainComments(String? aid) {
+    if (aid == null ||
+        aid.isEmpty ||
+        panel != _Info.comments && _commentsKey?.aid != aid) {
+      _commentsKey = null;
+      _commentsStorage = null;
+      return;
+    }
+    final key = ref.watch(
+      videoCommentsControllerProvider(aid).select(
+        (state) =>
+            (aid: aid, scope: state.accountScope, epoch: state.sessionEpoch),
+      ),
+    );
+    if (_commentsKey != key) {
+      _commentsKey = key;
+      _commentsStorage = CommentsPanelStorage();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final permitted = presented && WorkspaceMediaPermission.isAllowed(context);
@@ -622,6 +672,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
     final detail = current == null
         ? null
         : ref.watch(videoDetailProvider(current.id));
+    _retainComments(detail?.value?.aid);
     if (active && current != null && detail?.value != null) {
       final key = (current.id, current.previewCid);
       _visitedParts
@@ -676,6 +727,10 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
     );
   }
 
+  bool get _windowNavigation =>
+      feed.seed != null &&
+      PlaybackNavigation.maybeOf(context)?.replacesWindowButtons == true;
+
   Widget _viewer(VideoSummary? current, AsyncValue<VideoDetail>? detail) {
     final navigation = FeaturedNavigationScope.maybeOf(context);
     final restoreBottomNavigation =
@@ -691,9 +746,15 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
             : null);
     final wide = _wide;
     final openPanel = _fullScreen ? null : panel;
+    final placeholderNavigation = _windowNavigation;
     final needsNavigationFallback =
         current == null ||
-        _partFor(current, detail?.value, seed: false) == null;
+        _partFor(
+              current,
+              detail?.value,
+              seed: placeholderNavigation && feed.isSeed(current),
+            ) ==
+            null;
     return PageBackHandler(
       enabled: active && !_fullScreen && (panel != null || backAction != null),
       onBack: () {
@@ -712,6 +773,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                         message: feed.error ?? '暂无精选视频',
                         actionLabel: '重新加载',
                         onAction: feed.hasMore ? feed.load : feed.refresh,
+                        actionBuilder: PlaybackNavigation.placeholderActions,
                       )
               : _withPanel(
                   video: current.id,
@@ -762,6 +824,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                 ),
               ),
             ),
+          if (placeholderNavigation && needsNavigationFallback)
+            ?PlaybackNavigation.placeholderButtons(context),
           if (restoreBottomNavigation != null && needsNavigationFallback) ...[
             PositionedDirectional(
               end: 8,
@@ -939,8 +1003,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                           controlsOpacity: opacity,
                           onLogin: screen.onLogin,
                           onOpenUser: screen.onOpenUser,
-                          onShowDescription: () => _toggle(_Info.description),
-                          onShowComments: () => _toggle(_Info.comments),
+                          onShowDescription: _toggleDescription,
+                          onShowComments: _toggleComments,
                         )
                       : null,
                 ),
@@ -1028,6 +1092,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
       final error = StateView.error(
         message: detail == null ? '视频详情加载失败' : '找不到此视频分 P',
         onAction: () => ref.invalidate(videoDetailProvider(item.id)),
+        actionBuilder: PlaybackNavigation.placeholderActions,
       );
       return overlay == null
           ? error
@@ -1057,8 +1122,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                 openAuthor: author != null && author.isValid
                     ? () => screen.onOpenUser(author)
                     : null,
-                openComments: () => _toggle(_Info.comments),
-                openDetails: () => _toggle(_Info.description),
+                openComments: _toggleComments,
+                openDetails: _toggleDescription,
                 child: builder,
               ),
             ),
@@ -1091,8 +1156,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
           showVideoOverlays: _showVideoOverlays,
           onToggleVideoOverlays: _toggleVideoOverlays,
           showWorkspaceNavigation:
-              feed.seed != null &&
-              WindowSizePolicy.isMobile(Theme.of(context).platform),
+              _windowNavigation ||
+              (feed.seed != null &&
+                  WindowSizePolicy.isMobile(Theme.of(context).platform)),
           onOpenDetails: screen.onOpenDetails == null
               ? null
               : () => _openDetails(item.id, part.cid, seed: seed),
@@ -1120,8 +1186,10 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                   ),
             previousPart: () => _step(-1),
             nextPart: () => _step(1),
-            toggleInfo: () => _toggle(_Info.description),
-            toggleComments: () => _toggle(_Info.comments),
+            panelsInFullScreen: _fullScreen,
+            toggleInfo: _toggleDescription,
+            toggleDescription: _toggleDescription,
+            toggleComments: _toggleComments,
             hasNext: feed.hasMore || feed.selected + 1 < feed.end,
             child: player,
           ),
@@ -1199,7 +1267,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
     }
     return switch (kind) {
       _Info.comments => VideoCommentsPanel(
-        key: ValueKey(detail.summary.id),
+        key: ObjectKey(_commentsStorage),
+        storage: _commentsStorage,
         detail: detail,
         onLogin: screen.onLogin,
         onOpenUser: screen.onOpenUser,

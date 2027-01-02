@@ -6,32 +6,59 @@ import '../../../core/platform/detached_playback_window.dart';
 import '../../../core/platform/window_size_policy.dart';
 import '../../../core/presentation/motion_preferences.dart';
 import '../../../core/presentation/television_scope.dart';
+import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
+import '../../../domain/video.dart';
+import '../../../shared/ui/bili_theme.dart';
+import '../../../shared/ui/full_screen_direction_setting.dart';
+import '../../../shared/ui/full_text_tooltip.dart';
 import '../../../shared/ui/responsive_card_grid.dart';
 import '../../../shared/ui/responsive_layout_scope.dart';
 import '../domain/app_settings.dart';
 import 'quick_setup_art.dart';
 import 'quick_setup_draft.dart';
 import 'quick_setup_fields.dart';
+import 'quick_setup_playback_layout.dart';
+import 'responsive_layout_settings_controls.dart';
+import 'video_output_setting.dart';
 
-const _samples = [
-  (title: '在海边等一场日落', author: '海岛来信', seconds: 522),
-  (title: '雪山脚下的湖', author: '山间慢行', seconds: 18),
-  (title: '开往秋天的列车', author: '沿线日记', seconds: 72),
-  (title: '蓝调时刻的城市', author: '天台放映室', seconds: 726),
+VideoSummary _sample(
+  String title,
+  String author,
+  int seconds, {
+  int? plays,
+  int? likes,
+  bool followed = false,
+}) => VideoSummary(
+  id: VideoId(title),
+  title: title,
+  author: author,
+  coverUrl: '',
+  duration: Duration(seconds: seconds),
+  playCount: plays,
+  likeCount: likes,
+  isFollowed: followed,
+);
+
+final _samples = [
+  _sample('在海边等一场日落', '海岛来信', 522, plays: 1200, likes: 12),
+  _sample('雪山脚下的湖', '山间慢行', 18, plays: 40, likes: 2),
+  _sample('开往秋天的列车', '沿线日记', 72, plays: 200, likes: 4, followed: true),
+  _sample('蓝调时刻的城市', '天台放映室', 726, plays: 800, likes: 32),
 ];
 
-const _moreCovers = [
-  (title: '午后小站', author: '漫游计划', seconds: 395),
-  (title: '山里的早晨', author: '林间小路', seconds: 604),
-  (title: '灯火慢慢亮起', author: '街头夜色', seconds: 279),
-  (title: '海风和帆船', author: '远方的岛', seconds: 189),
+final _moreCovers = [
+  _sample('午后小站', '漫游计划', 395),
+  _sample('山里的早晨', '林间小路', 604),
+  _sample('灯火慢慢亮起', '街头夜色', 279),
+  _sample('海风和帆船', '远方的岛', 189),
 ];
 
 class QuickSetupPreview extends StatelessWidget {
   const QuickSetupPreview({
     super.key,
     required this.settings,
+    required this.layoutPage,
     required this.originalScale,
     required this.step,
     required this.availableHeight,
@@ -39,6 +66,7 @@ class QuickSetupPreview extends StatelessWidget {
     required this.networkQuality,
   });
   final AppSettings settings;
+  final PlaybackSplitPage layoutPage;
   final int? originalScale;
   final QuickSetupStep step;
   final double availableHeight;
@@ -46,8 +74,6 @@ class QuickSetupPreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final feed =
-        step == QuickSetupStep.appearance || step == QuickSetupStep.home;
     // The wide preview scrolls independently, so its own incoming height is
     // unbounded. Fit the image and its caption to the visible pane instead.
     final inset = compact
@@ -61,7 +87,7 @@ class QuickSetupPreview extends StatelessWidget {
     final width = switch (step) {
       QuickSetupStep.appearance => double.infinity,
       QuickSetupStep.home =>
-        (height - 150) *
+        (height - 180) *
             settings.responsiveLayout
                 .cardCoverRatioFor(CardCoverGroup.home)
                 .aspectRatio,
@@ -78,24 +104,29 @@ class QuickSetupPreview extends StatelessWidget {
         ),
         child: ResponsiveLayoutScope(
           settings: settings.responsiveLayout,
-          child: feed
-              ? _FeedPreview(
-                  s: settings,
-                  originalScale: originalScale,
-                  availableHeight: height,
-                  compact: compact,
-                  filter: step == QuickSetupStep.home,
-                )
-              : _PlayerPreview(
-                  key: ValueKey((
-                    step,
-                    settings.sponsorBlockMode,
-                    settings.sponsorBlockCategories.contains('sponsor'),
-                  )),
-                  s: settings,
-                  step: step,
-                  networkQuality: networkQuality,
-                ),
+          child: switch (step) {
+            QuickSetupStep.appearance || QuickSetupStep.home => _FeedPreview(
+              s: settings,
+              originalScale: originalScale,
+              availableHeight: height,
+              compact: compact,
+              filter: step == QuickSetupStep.home,
+            ),
+            QuickSetupStep.playbackLayout => _PlaybackLayoutPreview(
+              page: layoutPage,
+              collapsed: settings.autoCollapsePlaybackSidebar,
+            ),
+            _ => _PlayerPreview(
+              key: ValueKey((
+                step,
+                settings.sponsorBlockMode,
+                settings.sponsorBlockCategories.contains('sponsor'),
+              )),
+              s: settings,
+              step: step,
+              networkQuality: networkQuality,
+            ),
+          },
         ),
       ),
     );
@@ -152,6 +183,7 @@ class _FeedPreview extends StatelessWidget {
     final alternate = index >= _samples.length;
     final scene = alternate ? const [2, 1, 3, 0][index % 4] : index;
     final sample = alternate ? _moreCovers[index % 4] : _samples[index];
+    final seconds = sample.duration.inSeconds;
     String digits(int n) => n.toString().padLeft(2, '0');
     final ratio = s.responsiveLayout.cardCoverRatioFor(CardCoverGroup.home);
     return SizedBox(
@@ -182,7 +214,7 @@ class _FeedPreview extends StatelessWidget {
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),
                           child: Text(
-                            '${digits(sample.seconds ~/ 60)}:${digits(sample.seconds % 60)}',
+                            '${digits(seconds ~/ 60)}:${digits(seconds % 60)}',
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 11,
@@ -197,23 +229,39 @@ class _FeedPreview extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           if (width >= 80) ...[
-            Text(
-              sample.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize:
-                    12 *
-                    ((s.interfaceScale.percent ?? 100) / 100).clamp(.8, 1.5),
+            FullTextTooltip(
+              message: sample.title,
+              child: Text(
+                sample.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize:
+                      12 *
+                      ((s.interfaceScale.percent ?? 100) / 100).clamp(.8, 1.5),
+                ),
               ),
             ),
             Text(
-              sample.author,
+              filter && sample.isFollowed == true
+                  ? '已关注 · ${sample.author}'
+                  : sample.author,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 11,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
+            if ((sample.playCount, sample.likeCount) case (int plays, int likes)
+                when filter)
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  '$plays 播放 · ${(likes * 100 / plays).round()}% 点赞率',
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
           ] else
             Container(
               height: 4,
@@ -239,13 +287,14 @@ class _FeedPreview extends StatelessWidget {
     final tv = TelevisionScope.active(context);
     final mobile = WindowSizePolicy.isMobile(theme.platform);
     final layout = s.responsiveLayout;
-    final protect =
-        mobile &&
+    final compactChannels =
+        !tv &&
         WindowSizePolicy.compactLayout(
           mobile: mobile,
           displaySize: WindowSizePolicy.displaySize(View.of(context)),
           availableWidth: width,
         );
+    final protect = mobile && compactChannels;
     final side =
         tv ||
         (!protect &&
@@ -268,10 +317,15 @@ class _FeedPreview extends StatelessWidget {
     );
     final columns = filter ? 2 : cardGridColumns(context, gridWidth);
     final rec = s.recommendations;
-    final filtered = [
-      for (final (i, x) in _samples.indexed)
-        if (x.seconds >= rec.minimumDurationSeconds) i,
-    ];
+    final filtered = <int>[];
+    if (filter) {
+      final rules = RecommendationFilter(rec);
+      for (final (i, sample) in _samples.indexed) {
+        if (rules.allows(sample, RecommendationSurface.recommended)) {
+          filtered.add(i);
+        }
+      }
+    }
     final tabs = filter ? WorkspaceNavigationMode.singlePage : s.navigationMode;
     final floating =
         tabs == WorkspaceNavigationMode.dualTabs &&
@@ -283,33 +337,45 @@ class _FeedPreview extends StatelessWidget {
       WorkspaceNavigationMode.multipleTabs => '视频各开一页，可以切换回看',
     };
     final caption = filter
-        ? '${setupSources[rec.source]} · ${rec.homeAsGuest ? '游客身份' : '当前身份'} · 反馈${rec.reportInteractions ? '开启' : '关闭'}\n4 条示例中保留 ${filtered.length} 条，实际内容由所选来源提供。'
+        ? '${setupSources[rec.source]} · ${rec.homeAsGuest ? '游客身份' : '当前身份'} · 反馈${rec.reportInteractions ? '开启' : '关闭'}\n${_samples.length} 条示例中保留 ${filtered.length} 条，实际内容由所选来源提供。'
         : '示例网格宽度 ${gridWidth.floor()} · $columns 列\n${protect && s.navigationBarMode == NavigationBarMode.sidebar ? '手机小屏优先使用底栏' : explanation}';
-    final destinations = [
-      (Icons.home_outlined, '首页'),
-      if (s.showFeaturedNavigation) (Icons.star_outline, '精选'),
-      (Icons.dynamic_feed, '动态'),
-      if (side) (Icons.live_tv, '直播'),
-      (Icons.person_outline, '我的'),
-    ];
+    Iterable<HomeTab> visible(HomeTabBar bar) => s.homeTabOrder.visible(
+      bar,
+      compact: compactChannels,
+      hidden: s.hiddenHomeTabs,
+    );
+    const icons = {
+      HomeTab.home: Icons.home_outlined,
+      HomeTab.featured: Icons.star_outline,
+      HomeTab.dynamic: Icons.dynamic_feed,
+      HomeTab.live: Icons.live_tv,
+      HomeTab.mine: Icons.person_outline,
+      HomeTab.messages: Icons.chat_outlined,
+      HomeTab.downloads: Icons.download_outlined,
+      HomeTab.settings: Icons.settings_outlined,
+    };
+    final channels = visible(HomeTabBar.home);
+    final destinations = visible(side ? HomeTabBar.sidebar : HomeTabBar.bottom);
     final navigation = [
-      for (final (icon, name) in destinations)
+      for (final tab in destinations)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 5),
           child: Flex(
             mainAxisSize: MainAxisSize.min,
-            direction: side && !expanded ? Axis.vertical : Axis.horizontal,
+            direction: !side || !expanded ? Axis.vertical : Axis.horizontal,
             children: [
               Icon(
-                icon,
+                icons[tab],
                 size: 16,
-                color: name == '首页' ? colors.primary : colors.onSurfaceVariant,
+                color: tab == HomeTab.home
+                    ? colors.primary
+                    : colors.onSurfaceVariant,
               ),
               Text(
-                name,
+                tab.label,
                 style: TextStyle(
                   fontSize: 11,
-                  color: name == '首页'
+                  color: tab == HomeTab.home
                       ? colors.primary
                       : colors.onSurfaceVariant,
                 ),
@@ -328,7 +394,7 @@ class _FeedPreview extends StatelessWidget {
                 if (tabs != WorkspaceNavigationMode.singlePage && !floating)
                   Container(
                     width: double.infinity,
-                    color: colors.surfaceContainerLow,
+                    color: BiliSurfaces.of(context).tabStrip,
                     padding: const EdgeInsets.all(8),
                     child: Text(
                       tabs == WorkspaceNavigationMode.dualTabs
@@ -341,9 +407,14 @@ class _FeedPreview extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (rail)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(7, 8, 3, 4),
-                        child: Column(children: navigation),
+                      ColoredBox(
+                        color:
+                            theme.navigationRailTheme.backgroundColor ??
+                            colors.surface,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(7, 8, 3, 4),
+                          child: Column(children: navigation),
+                        ),
                       ),
                     Expanded(
                       child: Padding(
@@ -353,16 +424,22 @@ class _FeedPreview extends StatelessWidget {
                           children: [
                             Row(
                               children: [
-                                Text(
-                                  '推荐',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: colors.primary,
-                                  ),
-                                ),
                                 Expanded(
-                                  child: Text(
-                                    side ? '　热门　番剧　国创' : '　热门　直播　番剧',
+                                  child: Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        for (final tab in channels)
+                                          TextSpan(
+                                            text: '${tab.label}　',
+                                            style: tab == HomeTab.recommended
+                                                ? TextStyle(
+                                                    color: colors.primary,
+                                                    fontSize: 13,
+                                                  )
+                                                : null,
+                                          ),
+                                      ],
+                                    ),
                                     maxLines: 1,
                                     overflow: TextOverflow.fade,
                                     style: const TextStyle(fontSize: 12),
@@ -433,9 +510,14 @@ class _FeedPreview extends StatelessWidget {
                 ),
                 if (!side) ...[
                   const Divider(),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: navigation,
+                  ColoredBox(
+                    color:
+                        theme.navigationBarTheme.backgroundColor ??
+                        colors.surface,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: navigation,
+                    ),
                   ),
                 ],
               ],
@@ -447,7 +529,8 @@ class _FeedPreview extends StatelessWidget {
                   child: FractionallySizedBox(
                     widthFactor: compact ? .6 : .44,
                     child: Material(
-                      color: colors.surface,
+                      color:
+                          theme.appBarTheme.backgroundColor ?? colors.surface,
                       borderRadius: BorderRadius.circular(8),
                       clipBehavior: Clip.antiAlias,
                       elevation: 8,
@@ -470,6 +553,73 @@ class _FeedPreview extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PlaybackLayoutPreview extends StatefulWidget {
+  const _PlaybackLayoutPreview({required this.page, required this.collapsed});
+
+  final PlaybackSplitPage page;
+  final bool collapsed;
+
+  @override
+  State<_PlaybackLayoutPreview> createState() => _PlaybackLayoutPreviewState();
+}
+
+class _PlaybackLayoutPreviewState extends State<_PlaybackLayoutPreview> {
+  late int _width = math.max(
+    1280,
+    ResponsiveLayoutScope.of(context).playbackSideBySideWidth,
+  );
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(_PlaybackLayoutPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.collapsed != widget.collapsed) _expanded = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final layout = ResponsiveLayoutScope.of(context);
+    final threshold = layout.playbackSideBySideWidth;
+    final maxWidth = math.max(1920, threshold);
+    final width = math.min(_width, maxWidth);
+    final wide = width >= threshold;
+    final visible = !widget.collapsed || _expanded;
+    final style = layout.playbackSplitStyleFor(widget.page);
+    final caption = !visible
+        ? '进入播放页时仅显示画面'
+        : wide
+        ? '左右布局 · ${playbackSplitStyleLabels[style]}'
+        : '上下布局 · 页宽达到 $threshold 时切换为左右布局';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('示例页宽 $width 逻辑像素'),
+        Slider(
+          key: const ValueKey('quick-layout-preview-width'),
+          min: 360,
+          max: maxWidth.toDouble(),
+          value: width.toDouble(),
+          semanticFormatterCallback: (v) => '示例页宽 ${v.round()} 逻辑像素',
+          onChanged: (v) => setState(() => _width = v.round()),
+        ),
+        _PreviewFrame(
+          caption: '${playbackPageLabels[widget.page]}页 · $caption',
+          child: QuickSetupPlaybackLayout(
+            page: widget.page,
+            pageWidth: width.toDouble(),
+            showInfo: visible,
+          ),
+        ),
+        if (widget.collapsed)
+          TextButton(
+            onPressed: () => setState(() => _expanded = !_expanded),
+            child: Text(_expanded ? '收起示例信息' : '展开示例信息'),
+          ),
+      ],
     );
   }
 }
@@ -552,9 +702,12 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
                   ),
                   child: ClipRect(
                     child: TweenAnimationBuilder<double>(
+                      key: ValueKey(s.danmakuSpeed),
                       duration: still
                           ? Duration.zero
-                          : const Duration(seconds: 5),
+                          : Duration(
+                              milliseconds: (5000 / s.danmakuSpeed).round(),
+                            ),
                       tween: Tween(begin: still ? .4 : 0, end: still ? .4 : 1),
                       builder: (context, t, _) => Stack(
                         children: [
@@ -643,7 +796,7 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
       QuickSetupStep.playback when s.playbackMode == PlaybackMode.continuous =>
         '合集示例 · 当前视频共 2 P · 上次看到 04:21',
       QuickSetupStep.playback => '视频合集示例 · 上次看到 04:21',
-      QuickSetupStep.quality => '清晰度为观看偏好，画面仅作示意。',
+      QuickSetupStep.quality => '示例不播放声音，也不对画面应用超分辨率。',
       QuickSetupStep.danmaku =>
         s.danmakuEnabled ? '横线标出弹幕最远能到的位置。' : '弹幕和字幕可以分别开启。',
       _ =>
@@ -657,6 +810,8 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
       QuickSetupStep.playback => [
         '第 2 集 / 共 3 集　·　${s.defaultPlaybackRate}×　·　${s.defaultShowComments ? '评论' : '简介'}',
         '打开时　$time ${paused ? '等待点击' : '自动播放'}',
+        if (FullScreenDirectionSetting.isSupported(context))
+          '全屏方向　${FullScreenDirectionSetting.labels[s.fullScreenDirection]}',
         ...switch (s.playbackMode) {
           PlaybackMode.pause => ['播完后　停在本集末尾'],
           PlaybackMode.continuous => [
@@ -666,6 +821,9 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
           PlaybackMode.listLoop => ['播完后　第 3 集后回到第 1 集'],
           PlaybackMode.singleLoop => ['播完后　从头重播第 2 集'],
         },
+        '精选／上下滑　${s.featuredAutoAdvance ? '播完进入下一条' : '循环当前视频'}',
+        if (!TelevisionScope.active(context))
+          '视频信息和互动按钮　${s.featuredOverlayMode.label}',
       ],
       QuickSetupStep.quality => [
         if (widget.networkQuality) ...[
@@ -674,12 +832,18 @@ class _PlayerPreviewState extends State<_PlayerPreview> {
         ] else
           quality(s.preferredQuality, s.preferredLiveQuality),
         '${s.preferredAudioQuality.displayLabel}　·　${s.preferredVideoCodec == VideoCodecPreference.dolbyVision ? '杜比视界' : s.preferredVideoCodec.name.toUpperCase()}',
+        if (VideoOutputSetting.preview(s) case final output?) '输出偏好　$output',
+        s.rememberVolumeGlobally
+            ? '启动时沿用上次音量'
+            : '默认音量 ${s.defaultVolume.round()}%',
+        if (s.superResolution != SuperResolution.off)
+          '超分辨率　${setupSuperResolution[s.superResolution]}档 · ${s.animeOnlySuperResolution ? '仅番剧和国创' : '兼容的点播视频'}',
         if (s.preferredQuality > 80 ||
             (widget.networkQuality && s.preferredMobileQuality > 80))
           '例如，片源最高只有 1080P 时，仍会使用可用的档位。',
       ],
       QuickSetupStep.danmaku => [
-        '${s.danmakuEnabled ? '顶部 ${(100 * s.danmakuArea).round()}% · 不透明度 ${(100 * s.danmakuOpacity).round()}%' : '弹幕已关闭'}　·　字幕${s.subtitlesEnabled ? '已开启' : '已关闭'}',
+        '${s.danmakuEnabled ? '顶部 ${(100 * s.danmakuArea).round()}% · 不透明度 ${(100 * s.danmakuOpacity).round()}% · ${s.danmakuSpeed}×' : '弹幕已关闭'}　·　${s.subtitlePreference.label}',
       ],
       _ => [
         '00:40 – 01:00　赞助广告 · ${jumped

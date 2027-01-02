@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/native.dart';
@@ -9,6 +10,7 @@ import 'app/bili_app.dart';
 import 'app/dependencies.dart';
 import 'app/release_smoke.dart';
 import 'core/presentation/bili_widgets_binding.dart';
+import 'core/platform/android_startup.dart';
 import 'core/presentation/window_input_focus.dart';
 import 'core/platform/macos_application_window.dart';
 import 'core/storage/app_database.dart';
@@ -19,10 +21,8 @@ Future<void> main(List<String> arguments) async {
     // The launcher times native loading separately from Dart probe execution.
     stderr.writeln('BILISAIL_RELEASE_STAGE:dart-entry');
   }
-  BiliWidgetsBinding.ensureInitialized();
-  if (Platform.isAndroid) {
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  }
+  final binding = BiliWidgetsBinding.ensureInitialized();
+  final initialLifecycle = binding.lifecycleState;
   ReleaseSmokeRequest? smoke;
   var smokeHadError = false;
   try {
@@ -35,6 +35,17 @@ Future<void> main(List<String> arguments) async {
   );
   final coreLog = smoke == null ? await CoreDiagnosticLog.create() : null;
   coreLog?.record(CoreDiagnosticEvent.startup);
+  coreLog?.startupStage(StartupStage.bindingReady, lifecycle: initialLifecycle);
+  if (coreLog != null) {
+    unawaited(
+      binding.waitUntilFirstFrameRasterized.then((_) {
+        coreLog.startupStage(
+          StartupStage.firstFrameRasterized,
+          lifecycle: binding.lifecycleState,
+        );
+      }),
+    );
+  }
   if (smoke == null) {
     final previousFrameworkError = FlutterError.onError;
     FlutterError.onError = (details) {
@@ -71,13 +82,6 @@ Future<void> main(List<String> arguments) async {
     yield LicenseEntryWithLineBreaks([
       'Douyin Sans',
     ], await rootBundle.loadString('assets/fonts/douyin_sans/OFL.txt'));
-    final license = await rootBundle.loadString(
-      'assets/fonts/harmonyos_sans/LICENSE.txt',
-    );
-    // The supplied license has trailing NUL padding; retain the source intact.
-    yield LicenseEntryWithLineBreaks([
-      'HarmonyOS Sans',
-    ], license.replaceAll('\u0000', ''));
     yield LicenseEntryWithLineBreaks([
       'Simple Icons (Bilibili)',
     ], await rootBundle.loadString('assets/branding/bilibili_LICENSE.md'));
@@ -103,6 +107,7 @@ Future<void> main(List<String> arguments) async {
   }
 
   try {
+    if (Platform.isAndroid) await prepareAndroidStartup(binding, coreLog);
     if (smoke != null && smoke.phase != 'startup') {
       // Credential restarts exercise the shipped plugin without starting the
       // homepage's concurrent session restore and legacy credential cleanup.
@@ -143,6 +148,7 @@ Future<void> main(List<String> arguments) async {
       ),
     );
     smokeStage('dependencies-ready');
+    coreLog?.startupStage(StartupStage.dependenciesReady);
     // Leave the GTK caption available to the startup error screen until the
     // workspace can supply its own window controls.
     if (Platform.isLinux) await dependencies.window.useCustomTitleBar();

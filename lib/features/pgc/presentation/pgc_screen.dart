@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/content_link.dart';
+import '../../../shared/application/clipboard_link_controller.dart';
 import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/content_link_scope.dart';
 
@@ -22,6 +23,7 @@ import '../../../shared/ui/television_playback_layout.dart';
 import '../../playback/application/playback_session.dart';
 import '../../playback/domain/casting.dart';
 import '../../../shared/ui/playback_page_commands.dart';
+import '../../../shared/ui/playback_navigation.dart';
 import '../../../shared/ui/episode_list.dart';
 import '../../../shared/ui/playback_layout_builder.dart';
 import '../../../shared/ui/playback_split_layout.dart';
@@ -250,20 +252,27 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
     }
     final tab = _tab ?? 0;
     if (_locator.seasonId == null && _locator.episodeId == null) {
-      return StateView.empty(
-        message: widget.course ? '缺少课程或课时编号' : '缺少剧集或作品编号',
+      return PlaybackNavigation.placeholder(
+        context,
+        StateView.empty(
+          message: widget.course ? '缺少课程或课时编号' : '缺少剧集或作品编号',
+          actionBuilder: PlaybackNavigation.placeholderActions,
+        ),
       );
     }
     final state = ref.watch(pgcControllerProvider(_locator));
     final season = state.season;
     if (season == null) {
-      if (state.loading) {
-        return StateView.loading(message: '正在加载$_kind详情…');
-      }
-      return StateView.error(
-        message: state.message ?? '$_kind详情暂时无法加载',
-        onAction: () =>
-            ref.read(pgcControllerProvider(_locator).notifier).load(),
+      return PlaybackNavigation.placeholder(
+        context,
+        state.loading
+            ? StateView.loading(message: '正在加载$_kind详情…')
+            : StateView.error(
+                message: state.message ?? '$_kind详情暂时无法加载',
+                actionBuilder: PlaybackNavigation.placeholderActions,
+                onAction: () =>
+                    ref.read(pgcControllerProvider(_locator).notifier).load(),
+              ),
       );
     }
     widget.onTitleAvailable?.call(season.title);
@@ -530,12 +539,14 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
                   child: episode == null
                       ? StateView.empty(
                           message: widget.course ? '这门课程暂无课时' : '这个作品暂无可选择的剧集',
+                          actionBuilder: PlaybackNavigation.placeholderActions,
                           icon: widget.course
                               ? Icons.school_outlined
                               : Icons.movie_outlined,
                         )
                       : StateView.empty(
                           message: episode.unavailableReason,
+                          actionBuilder: PlaybackNavigation.placeholderActions,
                           icon: Icons.lock_outline,
                           actionLabel: '登录已购账号',
                           onAction:
@@ -640,7 +651,7 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
 
   Future<void> _copyLink(BuildContext context, String url) async {
     try {
-      await Clipboard.setData(ClipboardData(text: url));
+      await ref.read(clipboardLinkControllerProvider).copy(url);
       if (context.mounted) showAppNotice(context, '链接已复制');
     } on PlatformException {
       if (context.mounted) showAppNotice(context, '复制失败，请重试');

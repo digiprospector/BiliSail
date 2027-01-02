@@ -6,9 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/platform/system_media_volume.dart';
+import '../../../core/platform/windows_media_controls.dart';
 import '../../../core/presentation/page_back_scope.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
+import '../../../domain/content_filter.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../shared/ui/android_audio_output_settings.dart';
 import '../../../shared/ui/mobile_mini_player_settings.dart';
@@ -17,6 +19,7 @@ import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/danmaku_settings_controls.dart';
+import '../../../shared/ui/full_screen_direction_setting.dart';
 import '../../../shared/ui/page_tab_style.dart';
 import '../../../shared/ui/page_toolbar.dart';
 import '../../../shared/ui/paging_tab_strip.dart';
@@ -37,7 +40,10 @@ import '../domain/settings_category.dart';
 import 'app_icon_settings.dart';
 import 'app_update_host.dart';
 import 'update_download_panel.dart';
+import 'video_output_setting.dart';
 import 'cdn_settings_tile.dart';
+import 'home_tab_settings.dart';
+import 'keyword_filter_tile.dart';
 import 'log_export_button.dart';
 import 'playback_cache_settings_tile.dart';
 import 'quick_setup_screen.dart';
@@ -807,11 +813,12 @@ final class _SettingsCategoryPageState
 
   List<Widget> _subtitles(AppSettings s, SettingsController controller) => [
     SettingsGroup('字幕显示', [
-      _toggle(
-        '默认显示字幕',
-        s.subtitlesEnabled,
-        controller.setSubtitlesEnabled,
-        '存在可用字幕时自动选择',
+      _choices(
+        '自动开启字幕',
+        s.subtitlePreference,
+        SubtitlePreference.choices,
+        controller.setSubtitlePreference,
+        menu: true,
       ),
       _slider(
         '字幕字号',
@@ -864,6 +871,70 @@ final class _SettingsCategoryPageState
             current.copyWith(recommendations: change(current.recommendations)),
       ),
     ),
+    SettingsGroup('评论与动态过滤', [
+      KeywordFilterTile(
+        label: '评论关键词',
+        words: s.commentFilter.keywords,
+        emptyText: '未设置。匹配评论正文和楼中楼回复。',
+        onChanged: (words) => _save(
+          () => controller.update(
+            (current) => current.copyWith(
+              commentFilter: current.commentFilter.copyWith(keywords: words),
+            ),
+          ),
+        ),
+      ),
+      _toggle(
+        '屏蔽带货评论',
+        s.commentFilter.blockGoods,
+        (value) => controller.update(
+          (current) => current.copyWith(
+            commentFilter: current.commentFilter.copyWith(blockGoods: value),
+          ),
+        ),
+        '隐藏带有商品链接的评论和回复。',
+      ),
+      KeywordFilterTile(
+        label: '动态关键词',
+        words: s.dynamicFilter.keywords,
+        emptyText: '未设置。匹配动态正文、标题和转发的原动态。',
+        onChanged: (words) => _save(
+          () => controller.update(
+            (current) => current.copyWith(
+              dynamicFilter: current.dynamicFilter.copyWith(keywords: words),
+            ),
+          ),
+        ),
+      ),
+      _toggle(
+        '屏蔽带货动态',
+        s.dynamicFilter.blockGoods,
+        (value) => controller.update(
+          (current) => current.copyWith(
+            dynamicFilter: current.dynamicFilter.copyWith(blockGoods: value),
+          ),
+        ),
+        '隐藏含商品卡片或商品链接的动态，包括转发。',
+      ),
+      const Text(
+        '关键词按普通文本匹配，忽略大小写。保存后立即筛选已加载的内容。',
+        style: TextStyle(fontSize: 12),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          onPressed: () => _save(
+            () => controller.update(
+              (current) => current.copyWith(
+                commentFilter: const ContentFilter.disabled(),
+                dynamicFilter: const ContentFilter.disabled(),
+              ),
+            ),
+          ),
+          child: const Text('恢复评论与动态过滤默认设置'),
+        ),
+      ),
+    ]),
   ];
 
   List<Widget> _danmaku(AppSettings s, SettingsController controller) => [
@@ -874,6 +945,14 @@ final class _SettingsCategoryPageState
         await controller.update(change);
       },
     ),
+    SettingsGroup('直播间', [
+      _toggle(
+        '长期保留 SC（醒目留言）',
+        s.keepLiveSuperChats,
+        controller.setKeepLiveSuperChats,
+        '本次观看期间，SC 到期后从聊天顶部消失，仍可在 SC 页查看最近 100 条。已撤回的留言会移除。',
+      ),
+    ]),
   ];
 
   List<Widget> _appearance(AppSettings s, SettingsController controller) {
@@ -924,11 +1003,12 @@ final class _SettingsCategoryPageState
       if (tv) television,
       SettingsGroup('应用主题', [
         if (tv)
-          _choices('应用主题', s.theme, const {
-            AppThemePreference.system: '跟随系统',
-            AppThemePreference.light: '浅色',
-            AppThemePreference.dark: '深色',
-          }, controller.setTheme),
+          _choices(
+            '应用主题',
+            s.theme,
+            SettingsThemePicker.labels,
+            controller.setTheme,
+          ),
 
         if (!tv)
           SettingsThemePicker(
@@ -945,7 +1025,6 @@ final class _SettingsCategoryPageState
           s.font,
           {
             AppFontPreference.douyinSans: '抖音美好体',
-            AppFontPreference.harmonyOsSans: 'HarmonyOS Sans',
             AppFontPreference.system: '系统默认',
             if (s.font == AppFontPreference.installed)
               AppFontPreference.installed: s.systemFontFamily,
@@ -1017,8 +1096,8 @@ final class _SettingsCategoryPageState
         Text(
           TelevisionScope.maybeOf(context)?.televisionDisplay == true ||
                   TelevisionScope.active(context)
-              ? '电视设备默认横屏。选择自动时跟随系统方向，播放全屏按视频方向自动选择。'
-              : '自动：窄屏移动设备浏览时保持竖屏，其他设备按系统方向或窗口尺寸自适应；竖屏或横屏：固定普通页面方向。播放全屏始终按视频方向自动选择。',
+              ? '电视设备默认横屏。选择自动时跟随系统方向，全屏播放沿用应用方向。'
+              : '自动模式下，手机浏览时保持竖屏，其他设备跟随系统方向或窗口尺寸。固定方向适用于普通页面。',
           style: const TextStyle(fontSize: 12),
         ),
       ]),
@@ -1049,6 +1128,14 @@ final class _SettingsCategoryPageState
         '各平台默认使用单标签页。单标签页按访问顺序返回，回到播放页时保留状态。双标签页在 Windows 和 macOS 使用独立播放窗口，在 Android 和 iOS 应用内切换浏览与播放。多标签页可保留多个页面。切换模式保留未关闭页面。macOS 切换到双标签页后需重启应用。',
         style: TextStyle(fontSize: 12),
       ),
+      if (!TelevisionScope.active(context) &&
+          TelevisionScope.maybeOf(context)?.televisionDisplay != true)
+        _toggle(
+          '自动识别剪贴板播放链接',
+          s.recognizeClipboardLinks,
+          controller.setRecognizeClipboardLinks,
+          '启动或切回应用时读取剪贴板，在本地识别哔哩哔哩播放链接，确认后再联网打开。系统可能会提示剪贴板访问。',
+        ),
       if (s.navigationMode == WorkspaceNavigationMode.multipleTabs)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1143,12 +1230,6 @@ final class _SettingsCategoryPageState
         '自动模式根据窗口宽度切换底栏和侧边栏；也可固定使用底栏或侧边栏。',
         style: TextStyle(fontSize: 12),
       ),
-      _toggle(
-        '显示精选入口',
-        s.showFeaturedNavigation,
-        controller.setShowFeaturedNavigation,
-        '在底栏和侧边栏显示精选入口。',
-      ),
       _choices('侧栏样式', s.sidebarStyle, const {
         SidebarStyle.automatic: '随窗口宽度',
         SidebarStyle.expanded: '完整侧栏',
@@ -1164,14 +1245,23 @@ final class _SettingsCategoryPageState
       }, controller.setWideTabAlignment),
 
       _breakpoint(s, controller, LayoutBreakpoint.navigation),
-      _choices('动态页默认标签', s.defaultDynamicTab, const {
-        DynamicPageTab.dynamic: '动态',
-        DynamicPageTab.videoDynamic: '视频动态',
-      }, controller.setDefaultDynamicTab),
-      const Text(
-        '首次进入动态页时打开所选标签，本次运行内保留手动切换；修改此设置后，下次进入动态页生效。',
-        style: TextStyle(fontSize: 12),
+    ]),
+    SettingsGroup('首页标签管理', [
+      HomeTabSettings(
+        hidden: s.hiddenHomeTabs,
+        order: s.homeTabOrder,
+        onChanged: (changes) => _save(() => controller.setHomeTabs(changes)),
       ),
+      if (!s.hiddenHomeTabs.contains(HomeTab.videoDynamic)) ...[
+        _choices('动态页默认标签', s.defaultDynamicTab, const {
+          DynamicPageTab.dynamic: '动态',
+          DynamicPageTab.videoDynamic: '视频动态',
+        }, controller.setDefaultDynamicTab),
+        const Text(
+          '首次进入动态页时打开所选标签，本次运行内保留手动切换。修改此设置后，下次进入动态页生效。',
+          style: TextStyle(fontSize: 12),
+        ),
+      ],
     ]),
     SettingsGroup('卡片布局', [
       for (final (group, label, description) in const [
@@ -1196,6 +1286,12 @@ final class _SettingsCategoryPageState
 
   List<Widget> _playback(AppSettings s, SettingsController controller) => [
     SettingsGroup('开始播放', [
+      if (FullScreenDirectionSetting.isSupported(context))
+        FullScreenDirectionSetting(
+          value: s.fullScreenDirection,
+          onChanged: (value) =>
+              _save(() => controller.setFullScreenDirection(value)),
+        ),
       _toggle(
         '自动播放',
         s.autoPlay,
@@ -1214,6 +1310,13 @@ final class _SettingsCategoryPageState
         controller.setBackgroundPlayback,
         '允许移动端在后台继续播放；关闭后切到后台自动暂停，回到前台后需手动继续',
       ),
+      if (WindowsMediaControls.isSupported)
+        _toggle(
+          '系统媒体控制（SMTC）',
+          s.windowsMediaControls,
+          controller.setWindowsMediaControls,
+          '在 Windows 系统媒体面板显示播放信息，允许使用键盘和耳机的媒体键控制播放',
+        ),
       MobileMiniPlayerSettings(
         settings: s,
         onUpdate: (change) => _save(() => controller.update(change)),
@@ -1268,7 +1371,7 @@ final class _SettingsCategoryPageState
         '记住播放进度',
         s.resumePlayback,
         controller.setResumePlayback,
-        '优先从本地记录继续观看，没有本地记录时使用云端进度',
+        '登录后优先使用云端进度，无法获取时使用本地记录',
       ),
       _choices('进度上报接口', s.playbackProgressReporting, const {
         PlaybackProgressReporting.automatic: '自动',
@@ -1377,20 +1480,22 @@ final class _SettingsCategoryPageState
             : '使用 media_kit 进行软件解码，可能增加 CPU 占用和耗电。',
         style: const TextStyle(fontSize: 12),
       ),
-      if (defaultTargetPlatform == TargetPlatform.android) ...[
-        _choices(
-          'Android 视频输出',
-          s.androidVideoOutput,
-          const {
-            AndroidVideoOutputPreference.renderedTexture: '兼容渲染（默认）',
-            AndroidVideoOutputPreference.directTexture: '解码直出纹理（实验）',
-          },
-          controller.setAndroidVideoOutput,
-          enabled: s.videoDecoding == VideoDecodingPreference.automatic,
+      if (VideoOutputSetting.supported) ...[
+        VideoOutputSetting(
+          settings: s,
+          onAndroidChanged: (value) =>
+              _save(() => controller.setAndroidVideoOutput(value)),
+          onNativeLayerChanged: (value) =>
+              _save(() => controller.setNativeVideoLayer(value)),
         ),
         Text(
           s.videoDecoding == VideoDecodingPreference.software
-              ? '软件解码使用兼容渲染；切回硬件解码后恢复已保存的输出偏好。'
+              ? '软件解码使用兼容渲染。切回硬件解码后恢复已保存的输出偏好。'
+              : defaultTargetPlatform != TargetPlatform.android
+              ? '下次打开点播视频时生效。将画面与弹幕、字幕和控件分层显示。开启超分、插帧或设备不支持时使用兼容渲染。'
+              : s.androidVideoOutput ==
+                    AndroidVideoOutputPreference.layeredSurface
+              ? '下次打开视频时生效。Android 11 及以上支持点播视频与弹幕分层显示。Android 14 及以上支持 HEVC HDR 直出，设备不支持时使用兼容渲染。杜比、超分和插帧沿用原有处理。'
               : '保留弹幕、字幕和控件。解码直出需要设备硬解支持；HDR／杜比视界自动使用兼容渲染，其他画面异常时也可切回。',
           style: const TextStyle(fontSize: 12),
         ),
@@ -1410,6 +1515,30 @@ final class _SettingsCategoryPageState
           style: TextStyle(fontSize: 12),
         ),
       ],
+    ]),
+    SettingsGroup('画面增强', [
+      _choices('超分辨率', s.superResolution, const {
+        SuperResolution.off: '关闭',
+        SuperResolution.efficiency: '效率',
+        SuperResolution.quality: '画质',
+      }, controller.setSuperResolution),
+      const Text('Anime4K 修复动画线条并在放大时增强细节。画质档需要更多 GPU 资源，卡顿或发热时建议改用效率档。'),
+      _toggle(
+        '仅对番剧和国创自动开启',
+        s.animeOnlySuperResolution,
+        controller.setAnimeOnlySuperResolution,
+        '关闭此限制后，所选档位也用于其他点播视频。播放器内可临时调整当前视频。',
+      ),
+      _toggle(
+        '插帧（实验性）',
+        s.frameInterpolation,
+        controller.setFrameInterpolation,
+        '在支持显示同步的输出上混合相邻帧，减轻运动抖动，可能出现重影。',
+      ),
+      const Text(
+        '仅适用于兼容的 SDR 点播画面。直播、预览、HDR、解码直出和系统杜比播放器保留原有输出。',
+        style: TextStyle(fontSize: 12),
+      ),
     ]),
     SettingsGroup('音质与音量', [
       _choices(
@@ -1507,6 +1636,12 @@ final class _SettingsCategoryPageState
         controller.setHighEnergyProgressEnabled,
         '显示视频热度曲线；有章节时优先显示章节',
       ),
+      if (!TelevisionScope.active(context))
+        FeaturedOverlayModeSetting(
+          value: s.featuredOverlayMode,
+          onChanged: (mode) =>
+              unawaited(_save(() => controller.setFeaturedOverlayMode(mode))),
+        ),
       _SettingSlider(
         title: '精选／上下滑背景不透明度',
         value: s.featuredOverlayBackgroundOpacity,
@@ -1592,17 +1727,13 @@ final class _SettingsCategoryPageState
         '视频、影视、直播和课程的左右布局共用，默认 380。窗口较窄时会为播放器保留空间。',
         style: TextStyle(fontSize: 12),
       ),
-      for (final (page, label) in const [
-        (PlaybackSplitPage.video, '视频页左右布局样式'),
-        (PlaybackSplitPage.pgc, '番剧页左右布局样式'),
-        (PlaybackSplitPage.course, '课程页左右布局样式'),
-        (PlaybackSplitPage.live, '直播页左右布局样式'),
-      ])
-        _choices(label, s.responsiveLayout.playbackSplitStyleFor(page), const {
-          PlaybackSplitStyle.automatic: '自动',
-          PlaybackSplitStyle.right: '信息在右侧',
-          PlaybackSplitStyle.below: '信息在下方',
-        }, (style) => controller.setPlaybackSplitStyle(page, style)),
+      for (final entry in playbackPageLabels.entries)
+        _choices(
+          '${entry.value}页左右布局样式',
+          s.responsiveLayout.playbackSplitStyleFor(entry.key),
+          playbackSplitStyleLabels,
+          (style) => controller.setPlaybackSplitStyle(entry.key, style),
+        ),
       const Text(
         '进入左右布局后，自动模式会在画面上下留白足够时将信息放到画面下方。',
         style: TextStyle(fontSize: 12),
@@ -1790,7 +1921,9 @@ final class _AboutSettingsContent extends ConsumerWidget {
           label: Text(update.checking ? '正在检查更新…' : '检查更新'),
         ),
         const SizedBox(height: 8),
-        const Text('每天首次打开应用时会自动检查更新，每个新版本（含构建号）仅自动提醒一次。'),
+        const Text(
+          '每天首次启动时自动检查更新，失败后下次启动会重试。选择「稍后再说」后次日启动仍会提醒，「跳过此版本」仅关闭该版本（含构建号）的自动提醒。',
+        ),
         const UpdateDownloadPanel(),
         if (update.message case final message?) ...[
           const SizedBox(height: 8),

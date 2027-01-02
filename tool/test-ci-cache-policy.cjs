@@ -49,8 +49,10 @@ test('cleanup preserves other refs, unknown caches and current useful large SDKs
     cache(6, 'unknown-large-cache'),
     cache(7, `flutter-windows-stable-${flutterRevision}-x64-sdk`, { ref: 'refs/heads/active' }),
     cache(8, pubPrefix + 'old', { ref: 'refs/pull/42/merge' }),
-    cache(9, 'flutter-linux-main-a7c861f6b2e720aed2d93a7d5fbea844a3322636-x64')];
-  assert.deepEqual(planCleanup(caches, options).map(({ id }) => id), [3, 4, 5, 9]);
+    cache(9, 'flutter-linux-main-a7c861f6b2e720aed2d93a7d5fbea844a3322636-x64'),
+    cache(10, `flutter-windows-stable-${flutterRevision}-arm64`),
+    cache(11, 'flutter-windows-stable-a7c861f6b2e720aed2d93a7d5fbea844a3322636-arm64')];
+  assert.deepEqual(planCleanup(caches, options).map(({ id }) => id), [3, 4, 5, 9, 11]);
 });
 
 test('new complete Pub replaces legacy partial snapshots; last access cannot keep an old generation', () => {
@@ -59,6 +61,43 @@ test('new complete Pub replaces legacy partial snapshots; last access cannot kee
     cache(3, pubPrefix + 'current')];
   assert.deepEqual(planCleanup(caches, options).map(({ id }) => id), [1, 2]);
   assert.deepEqual(planCleanup(caches, { ...options, preferredKey: caches[1].key }).map(({ id }) => id), [1, 3]);
+});
+
+test('Windows engine snapshots replace only the matching SDK and survive subsequent cleanup', () => {
+  const prefix = `flutter-windows-stable-${flutterRevision}-`;
+  const previous = cache(1, prefix + 'arm64');
+  const x64 = cache(2, prefix + 'x64-engine-v1');
+  const arm64 = cache(3, prefix + 'arm64-engine-v1');
+  assert.deepEqual(planCleanup([previous, x64], options), []);
+  assert.deepEqual(planCleanup([previous, x64, arm64], options), [previous]);
+  assert.deepEqual(planCleanup([x64, arm64], options), []);
+});
+
+test('only successful Windows engine warmups can publish a new Windows SDK', () => {
+  const action = readFileSync('.github/actions/restore-flutter/action.yml', 'utf8');
+  assert.match(action, /if \(\$platform -eq 'windows'\)[^}]+\$sdkKey \+= '-engine-v1'/);
+  const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const warm = /id: windows-engine\r?\n\s+if: (.+)\r?\n([\s\S]*?)- name: Save pinned platform Flutter SDK\r?\n\s+if: >-\r?\n([\s\S]*?)\s+uses:/.exec(workflow);
+  assert.ok(warm);
+  assert.match(warm[2], /Invoke-BuildDependencyCommand flutter @\('precache', '--windows'\)/);
+  const condition = (source) => new Function('runner', 'needs', 'matrix', 'steps',
+    'return ' + source.replace(/\.(cache-write|sdk-hit|windows-engine)/g, '["$1"]'));
+  const prepare = condition(warm[1]);
+  const save = condition(warm[3]);
+  for (const os of ['Windows', 'macOS', 'Linux']) {
+    for (const hit of ['true', 'false', '']) {
+      for (const write of ['true', 'false']) {
+        for (const outcome of ['success', 'failure', 'skipped']) {
+          const args = [{ os }, { prepare: { outputs: { 'cache-write': write } } },
+            { cache_writer: true, cache_sdk: true },
+            { flutter: { outputs: { 'sdk-hit': hit } }, 'windows-engine': { outcome } }];
+          const missing = write === 'true' && hit !== 'true';
+          assert.equal(prepare(...args), missing && os === 'Windows');
+          assert.equal(save(...args), missing && (os !== 'Windows' || outcome === 'success'));
+        }
+      }
+    }
+  }
 });
 
 test('legacy Pub stays available until its OS/ABI has a new complete replacement', () => {
@@ -231,4 +270,26 @@ test('Gradle wrapper caches the pinned binary distribution with a verified check
   assert.match(properties, /^distributionUrl=https\\:\/\/services\.gradle\.org\/distributions\/gradle-[\d.]+-bin\.zip\r?$/m);
   assert.match(properties, /^distributionSha256Sum=[a-f0-9]{64}\r?$/m);
   assert.doesNotMatch(properties, /-all\.zip/);
+});
+
+test('only a successful dual-engine warmup can populate the shared Gradle cache', () => {
+  const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const warm = /id: engines\r?\n\s+if: (.+)\r?\n([\s\S]*?)- name: Save Gradle dependencies\r?\n\s+if: (.+)/.exec(workflow);
+  assert.ok(warm);
+  assert.match(warm[2], /continue-on-error: true/);
+  assert.match(warm[2], /-Ptarget-platform=android-arm,android-arm64 :app:warmFlutterReleaseEngines/);
+  const enabled = new Function('needs', 'matrix', 'steps',
+    'return ' + warm[1].replace(/\.(cache-write|cache-hit)/g, '["$1"]'));
+  for (const write of ['true', 'false']) {
+    for (const writer of [true, false]) {
+      for (const hit of ['true', 'false', '']) {
+        assert.equal(enabled({ prepare: { outputs: { 'cache-write': write } } }, { gradle_writer: writer },
+          { gradle: { outputs: { 'cache-hit': hit } } }), write === 'true' && writer && hit !== 'true');
+      }
+    }
+  }
+  const save = new Function('steps', 'return ' + warm[3]);
+  for (const outcome of ['success', 'failure', 'skipped', 'cancelled']) {
+    assert.equal(save({ engines: { outcome } }), outcome === 'success');
+  }
 });

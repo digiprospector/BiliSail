@@ -6,15 +6,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/presentation/television_scope.dart';
+import '../../../domain/responsive_layout_settings.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/bili_theme.dart';
+import '../../../shared/ui/full_text_tooltip.dart';
 import '../application/settings_controller.dart';
 import '../domain/app_settings.dart';
 import '../domain/settings_repository.dart';
 import 'quick_setup_draft.dart';
 import 'quick_setup_fields.dart';
 import 'quick_setup_preview.dart';
+import 'settings_theme_picker.dart';
 
 Future<void> showQuickSetup(BuildContext context) => showAppDialog<void>(
   context: context,
@@ -54,6 +57,12 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
   final _expanded = <QuickSetupStep, bool>{};
   final _narrowScroll = ScrollController(keepScrollOffset: false);
   QuickSetupStep _step = QuickSetupStep.appearance;
+  PlaybackSplitPage _layoutPage = PlaybackSplitPage.video;
+  static final _tvSteps = QuickSetupStep.values
+      .where((step) => step != QuickSetupStep.playbackLayout)
+      .toList(growable: false);
+  List<QuickSetupStep> _steps = QuickSetupStep.values;
+  int get _index => _steps.indexOf(_step);
   bool _backwards = false;
   bool _review = false,
       _editingReview = false,
@@ -61,9 +70,16 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
       _confirming = false;
   bool _previewOpen = true;
   ThemeData? _theme;
-  (Brightness, String?)? _appearance;
+  (AppThemePreference, String?)? _appearance;
   bool get _startup => widget.entry != null;
-  bool get _last => _step == QuickSetupStep.skip;
+  bool get _last => _step == _steps.last;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _steps = TelevisionScope.active(context) ? _tvSteps : QuickSetupStep.values;
+    if (!_steps.contains(_step)) _step = QuickSetupStep.playback;
+  }
 
   @override
   void dispose() {
@@ -189,8 +205,8 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
       _go(_step);
     } else if (_editingReview) {
       _showReview();
-    } else if (_step.index > 0) {
-      _go(QuickSetupStep.values[_step.index - 1]);
+    } else if (_index > 0) {
+      _go(_steps[_index - 1]);
     } else {
       unawaited(_skip());
     }
@@ -213,7 +229,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
           Expanded(
             child: Text(
               compact
-                  ? (_review ? '确认设置' : '快速设置　${_step.index + 1}/6')
+                  ? (_review ? '确认设置' : '快速设置　${_index + 1}/${_steps.length}')
                   : 'BiliSail 哔帆　·　快速设置',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -226,11 +242,11 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
     );
   }
 
-  Widget _steps(BuildContext context, bool compact) {
+  Widget _stepBar(BuildContext context, bool compact) {
     final colors = Theme.of(context).colorScheme;
     return Row(
       children: [
-        for (final step in QuickSetupStep.values)
+        for (final (index, step) in _steps.indexed)
           Expanded(
             child: Semantics(
               selected: step == _step,
@@ -267,7 +283,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
                               ? const Icon(Icons.check, size: 14)
                               : FittedBox(
                                   child: Text(
-                                    '${step.index + 1}',
+                                    '${index + 1}',
                                     style: const TextStyle(fontSize: 12),
                                   ),
                                 ),
@@ -277,7 +293,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
                       Flexible(
                         child: Text(
                           compact ? step.shortLabel : step.title,
-                          semanticsLabel: '第 ${step.index + 1} 步，${step.title}',
+                          semanticsLabel: '第 ${index + 1} 步，${step.title}',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 13,
@@ -305,15 +321,17 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
     final grid = s.responsiveLayout.videoGridMinWidths;
     return switch (step) {
       QuickSetupStep.appearance =>
-        '${setupThemes[s.theme]} · ${setupTabs[s.navigationMode]} · ${grid == null ? '默认列数' : '自定义列数'}',
+        '${SettingsThemePicker.labels[s.theme]} · ${setupTabs[s.navigationMode]} · ${grid == null ? '默认列数' : '自定义列数'}',
       QuickSetupStep.home =>
         '${setupSources[s.recommendations.source]} · ${s.recommendations.homeAsGuest ? '游客身份' : '当前身份'} · 反馈${s.recommendations.reportInteractions ? '开启' : '关闭'}',
       QuickSetupStep.playback =>
         '${s.autoPlay ? '自动播放' : '手动播放'} · ${s.playbackMode.label} · ${s.defaultPlaybackRate}×',
+      QuickSetupStep.playbackLayout =>
+        '${s.responsiveLayout.playbackSideBySideWidth} 起左右布局 · 右栏 ${s.responsiveLayout.playbackSidebarWidth.round()}',
       QuickSetupStep.quality =>
         '${videoQualityLabel(s.preferredQuality)} · ${s.preferredAudioQuality.displayLabel}',
       QuickSetupStep.danmaku =>
-        '${s.danmakuEnabled ? '弹幕区域 ${(100 * s.danmakuArea).round()}%' : '关闭弹幕'} · ${s.subtitlesEnabled ? '显示字幕' : '关闭字幕'}',
+        '${s.danmakuEnabled ? '弹幕区域 ${(100 * s.danmakuArea).round()}%' : '关闭弹幕'} · ${s.subtitlePreference.label}',
       QuickSetupStep.skip =>
         '${setupSkips[s.sponsorBlockMode]} · 官方片头片尾${s.autoSkipPgcIntroOutro ? '自动跳过' : '未单独开启'}',
     };
@@ -337,7 +355,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
               const SizedBox(height: 8),
               const Text('点任意一行可以返回修改。未改动的选项都会保留。'),
               const SizedBox(height: 16),
-              for (final step in QuickSetupStep.values) ...[
+              for (final step in _steps) ...[
                 const Divider(),
                 ListTile(
                   key: ValueKey('quick-edit-${step.name}'),
@@ -383,6 +401,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
         !TelevisionScope.active(context);
     final preview = QuickSetupPreview(
       settings: _draft.value,
+      layoutPage: _layoutPage,
       originalScale: _draft.original.interfaceScale.percent,
       step: _step,
       networkQuality: network,
@@ -391,6 +410,8 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
     );
     final fields = QuickSetupFields(
       draft: _draft,
+      layoutPage: _layoutPage,
+      onLayoutPageChanged: (page) => setState(() => _layoutPage = page),
       spacious: spacious,
       step: _step,
       upgrade: widget.entry != QuickSetupEntry.firstUse,
@@ -499,7 +520,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
               onPressed: _showReview,
               child: Text(changes == 0 ? '查看设置' : '查看更改 ($changes)'),
             ),
-          if (_review || (_step.index > 0 && !_editingReview))
+          if (_review || (_index > 0 && !_editingReview))
             OutlinedButton(
               onPressed: _back,
               child: Text(_review ? '返回修改' : '上一步'),
@@ -514,7 +535,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
                     } else if (_last || _editingReview) {
                       _showReview();
                     } else {
-                      _go(QuickSetupStep.values[_step.index + 1]);
+                      _go(_steps[_index + 1]);
                     }
                   },
             child: Text(
@@ -543,7 +564,8 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
     return LayoutBuilder(
       builder: (context, bounds) {
         final wide = bounds.maxWidth >= 760 * scale;
-        final compact = bounds.maxWidth < 600 * scale;
+        // Leave room for each numbered step and its full label.
+        final compact = bounds.maxWidth < _steps.length * 100 * scale;
         final short = bounds.maxHeight < 390 * scale;
         final side = wide
             ? ((bounds.maxWidth - 1040) * .06).clamp(0.0, 64.0)
@@ -567,7 +589,7 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
             child: Column(
               children: [
                 _header(context, compact),
-                if (!_review) _steps(context, compact),
+                if (!_review) _stepBar(context, compact),
                 if (_review) const Divider(),
                 Expanded(
                   child: LayoutBuilder(
@@ -594,16 +616,22 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
   @override
   Widget build(BuildContext context) {
     final s = _draft.value;
-    final brightness = switch (s.theme) {
-      AppThemePreference.system => MediaQuery.platformBrightnessOf(context),
-      AppThemePreference.light => Brightness.light,
-      AppThemePreference.dark => Brightness.dark,
+    final appearance = switch (s.theme) {
+      AppThemePreference.system =>
+        MediaQuery.platformBrightnessOf(context) == Brightness.dark
+            ? AppThemePreference.dark
+            : AppThemePreference.light,
+      final selected => selected,
     };
-    if (_appearance != (brightness, s.fontFamily)) {
-      _appearance = (brightness, s.fontFamily);
-      _theme = brightness == Brightness.light
+    if (_appearance != (appearance, s.fontFamily)) {
+      _appearance = (appearance, s.fontFamily);
+      _theme = appearance == AppThemePreference.light
           ? BiliTheme.light(font: s.font, systemFontFamily: s.systemFontFamily)
-          : BiliTheme.dark(font: s.font, systemFontFamily: s.systemFontFamily);
+          : BiliTheme.dark(
+              neutral: appearance == AppThemePreference.darkNeutral,
+              font: s.font,
+              systemFontFamily: s.systemFontFamily,
+            );
     }
     final theme = _theme ?? Theme.of(context);
     return PopScope(
@@ -637,7 +665,13 @@ class _QuickSetupScreenState extends ConsumerState<QuickSetupScreen> {
                       absorbing: _saving,
                       child: ExcludeFocus(
                         excluding: _saving,
-                        child: Builder(builder: _panel),
+                        child: AppTransitionScope(
+                          enabled: s.transitionAnimations,
+                          child: FullTextTooltipScope(
+                            enabled: s.fullTextTooltips,
+                            child: Builder(builder: _panel),
+                          ),
+                        ),
                       ),
                     ),
                   ),

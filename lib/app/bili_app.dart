@@ -11,6 +11,7 @@ import 'package:path/path.dart' as path;
 import '../core/input/shortcut_dispatcher.dart';
 import '../core/presentation/television_scope.dart';
 import 'android_interface_host.dart';
+import 'clipboard_link_host.dart';
 import '../shared/ui/app_dialog.dart';
 import '../shared/ui/full_text_tooltip.dart';
 import '../shared/ui/responsive_layout_scope.dart';
@@ -18,6 +19,7 @@ import '../shared/ui/app_transitions.dart';
 import '../core/platform/desktop_window_chrome.dart';
 import '../core/platform/detached_playback_window.dart';
 import '../core/platform/window_service.dart';
+import '../core/platform/windows_media_controls.dart';
 import '../features/auth/application/auth_controller.dart';
 import '../features/downloads/domain/download_models.dart';
 import '../features/downloads/presentation/download_dialog.dart';
@@ -61,6 +63,7 @@ import 'image_cache_binding.dart';
 import 'interface_scale.dart';
 import 'dependencies.dart';
 import 'shell.dart' show WorkspacePageNavigation;
+import 'startup_wait.dart';
 import 'router.dart';
 import 'workspace_navigation.dart';
 import 'theme.dart';
@@ -126,18 +129,16 @@ class _BiliAppState extends ConsumerState<BiliApp> {
   @override
   void initState() {
     super.initState();
-    // Restore the saved scale before showing a frame at the system default.
-    final binding = WidgetsBinding.instance;
-    binding.deferFirstFrame();
-    unawaited(
-      Future.wait<Object>([
-        ref.read(settingsControllerProvider.future),
-        ref.read(quickSetupStartupProvider.future),
-      ]).then<void>(
-        (_) => binding.allowFirstFrame(),
-        onError: (Object _, StackTrace _) => binding.allowFirstFrame(),
-      ),
-    );
+    if (WindowsMediaControls.isSupported) {
+      // Wait for the saved preference before publishing even the first title.
+      ref.listenManual(
+        settingsControllerProvider.select((s) => s.value?.windowsMediaControls),
+        (_, enabled) => widget.dependencies.playback.setSystemMediaEnabled(
+          enabled ?? false,
+        ),
+        fireImmediately: true,
+      );
+    }
     _router = createBiliRouter(
       onExitRequested: widget.dependencies.close,
       onActivateBrowser: () => unawaited(widget.dependencies.window.activate()),
@@ -285,6 +286,7 @@ class _BiliAppState extends ConsumerState<BiliApp> {
                     episode.episodeId,
                     cid: episode.cid,
                     seasonId: season.id.value,
+                    isAnimation: season.type == 1 || season.type == 4,
                   ),
             title: '${season.title} · ${episode.displayTitle}',
             settings: settings,
@@ -563,12 +565,23 @@ class _BiliAppState extends ConsumerState<BiliApp> {
     final loaded = ref.watch(settingsControllerProvider);
     // Deferring the first frame alone still lets the router start authenticated
     // feed requests before saved guest preferences have been restored.
-    if (startup.isLoading ||
-        (loaded.isLoading && !loaded.hasValue && !loaded.hasError)) {
-      return const SizedBox.shrink();
+    final settingsPending =
+        loaded.isLoading && !loaded.hasValue && !loaded.hasError;
+    if (startup.isLoading || settingsPending) {
+      return StartupWait(
+        log: widget.dependencies.coreLog,
+        settingsPending: settingsPending,
+        setupPending: startup.isLoading,
+      );
     }
     final settings =
         loaded.value ?? ref.watch<AppSettings>(settingsDefaultsProvider);
+    final clipboardEnabled = ref.watch(clipboardLinksEnabledProvider);
+    final epoch = ref.watch(
+      authControllerProvider.select(
+        (_) => widget.dependencies.requests.sessionEpoch,
+      ),
+    );
     final cardInteractions = ref.watch(videoCardControllerProvider);
     final liveCardPreviews = ref.watch(liveCardPreviewControllerProvider);
     _input.configure(settings.shortcuts);
@@ -625,6 +638,7 @@ class _BiliAppState extends ConsumerState<BiliApp> {
                         window: widget.dependencies.window,
                         child: AppUpdateHost(
                           enabled: !setup,
+                          fontMigration: widget.dependencies.settings,
                           activeDialog: () =>
                               _input.routes.modal ? _input.routes.top : null,
                           navigatorKey: _router.routerDelegate.navigatorKey,
@@ -642,8 +656,22 @@ class _BiliAppState extends ConsumerState<BiliApp> {
                                     settings.videoCardHoverPlayback,
                                 child: ResponsiveLayoutScope(
                                   settings: settings.responsiveLayout,
-                                  child: AndroidSystemUi(
-                                    child: child ?? const SizedBox.shrink(),
+                                  child: ClipboardLinkHost(
+                                    enabled:
+                                        clipboardEnabled &&
+                                        !setup &&
+                                        !television &&
+                                        scope?.televisionDisplay != true,
+                                    desktop: widget
+                                        .dependencies
+                                        .window
+                                        .hasDesktopWindow,
+                                    router: _router,
+                                    routes: _input.routes,
+                                    sessionEpoch: epoch,
+                                    child: AndroidSystemUi(
+                                      child: child ?? const SizedBox.shrink(),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -666,13 +694,15 @@ class _BiliAppState extends ConsumerState<BiliApp> {
           systemFontFamily: settings.systemFontFamily,
         ),
         darkTheme: BiliTheme.dark(
+          neutral: settings.theme == AppThemePreference.darkNeutral,
           font: settings.font,
           systemFontFamily: settings.systemFontFamily,
         ),
         themeMode: switch (settings.theme) {
           AppThemePreference.system => ThemeMode.system,
           AppThemePreference.light => ThemeMode.light,
-          AppThemePreference.dark => ThemeMode.dark,
+          AppThemePreference.dark ||
+          AppThemePreference.darkNeutral => ThemeMode.dark,
         },
         routerConfig: _router,
       ),

@@ -2,11 +2,25 @@
 
 BiliSail 自有源码采用 [GNU General Public License v3.0](LICENSE)（`GPL-3.0-only`）。本文件记录第三方组件与素材各自适用的许可及权利范围。
 
+Android 播放库取自 [BiliSail Android libmpv v1.0.0](https://github.com/CKopoer/bilisail-mpv-android/releases/tag/v1.0.0)。ARM64、ARMv7 和开发用 x86_64 的 JAR 分别包含应用音频补丁后的 libmpv.so 和同一架构的原版 libmediakitandroidhelper.so。上游使用 [Predidit 默认配方](https://github.com/Predidit/libmpv-android-video-build/tree/0443048272a511d7a990a2a3d5ca6bbaf55a869a)，JNI helper 来自其 [v1.3.1 附件](https://github.com/Predidit/libmpv-android-video-build/releases/tag/v1.3.1)。[源码、补丁和依赖许可](https://github.com/CKopoer/bilisail-mpv-android/releases/download/v1.0.0/source.tar.gz)与[重建说明](https://github.com/CKopoer/bilisail-mpv-android/tree/v1.0.0)随版本提供。
+
 Android 的杜比音轨使用 Google AndroidX Media3 ExoPlayer 1.9.2（Apache License 2.0）调用系统媒体组件。播放所需的杜比解码器由设备提供。[AndroidX Media3 源码和许可](https://github.com/androidx/media/tree/1.9.2)
 
 iOS 在同一 MIT 许可的 media_kit_video 构建副本中应用[画中画补丁](tool/media-kit-patches/ios.patch)。[项目自有桥接](ios/native/PictureInPicture.swift)将 libmpv 已完成的像素缓冲交给系统 AVKit，后台期间使用软件渲染上下文。没有新增播放器依赖。
 
-Android 在 [media_kit_video 的构建副本](https://github.com/CKopoer/media-kit/tree/679e6c07ae560a1cafde48f1a671de99b29d3891/media_kit_video)（MIT）应用[首帧与取帧补丁](tool/media-kit-patches/android.patch)。解码直出和 Media3 共用项目自有的 [Surface 截图实现](android/patches/media_kit/VideoFrameCapture.java)，调用系统 PixelCopy，无新增第三方库。
+Android 在 [media_kit_video 的构建副本](https://github.com/CKopoer/media-kit/tree/f982c315a7720bf59448dd3f51d9cba1aa300da0/media_kit_video)（MIT）应用[首帧与取帧补丁](tool/media-kit-patches/android.patch)。解码直出和 Media3 共用项目自有的 [Surface 截图实现](android/patches/media_kit/VideoFrameCapture.java)，调用系统 PixelCopy，无新增第三方库。
+
+仅 Android 开发包的独立视频层性能探针额外应用[纹理时间戳追踪补丁](tool/media-kit-patches/android-surface-probe.patch)，通过系统 Trace 记录新纹理的消费时刻。普通构建不应用这份补丁。
+
+## 独立视频层
+
+Windows CI 使用 [BiliSail Windows libmpv v1.0.0](https://github.com/CKopoer/bilisail-mpv-windows/releases/tag/v1.0.0)。[独立构建](https://github.com/CKopoer/bilisail-mpv-windows/tree/v1.0.0)沿用[固定配方](https://github.com/CKopoer/libmpv-win32-video-cmake/tree/ff27455342b1908224fe10119dd880fa806bceb8)，在 mpv `1eb941fdb974fe25dc0ac68a33652c145ff41f9d` 中应用[处理器接口](windows/native/layered/processor.h)与[补丁](windows/native/layered/processor.patch)。接口和补丁沿用 LGPL-2.1-or-later。[源码归档](https://github.com/CKopoer/bilisail-mpv-windows/releases/download/v1.0.0/source.tar.gz)包含应用补丁的 mpv、FFmpeg 9.1 和配方脚本。构建信息和各组件许可随对应 DLL 的 `data/licenses/mpv/provenance` 分发。未指定该 SDK 的本机构建仍使用锁定的 media_kit Native Assets。
+
+Linux 将 Wayland DMA-BUF 导出接入[现有 mpv 配方](linux/native/mpv/SOURCE.md)，沿用随包源码、补丁与许可归档。协议绑定由构建脚本从固定的 wayland-protocols 生成，包含 linux-dmabuf、color-management 和 color-representation。
+
+## Anime4K 实时超分辨率
+
+[Anime4K](https://github.com/bloc97/Anime4K) 由 bloc97 开发。播放器内置的[九个 GLSL 文件](packages/bili_player/assets/anime4k)取自 [PiliPlus 217fb54f 的 Anime4K 资源](https://github.com/bggRGjQaUbCoE/PiliPlus/tree/217fb54f51f6764176319bbdedab2a7522d75401/assets/shaders)，仅规范行尾和空白。保留各文件的 MIT 版权声明、两个 AutoDownscalePre 文件的公有领域声明及[随包许可](packages/bili_player/assets/anime4k/LICENSE)。播放控制与尺寸适配由本项目独立实现。资源随 Flutter 资产分发，无额外推理库。
 
 ## 2026-11-23 播放组件
 
@@ -102,7 +116,7 @@ Windows 安装器的现代文件夹选择器另使用同版本的 `WixToolset.Bo
 
 内嵌官网登录统一使用 [webview_all 1.5.0](https://pub.dev/packages/webview_all/versions/1.5.0)（MIT），平台包另保留 Flutter 上游 BSD 通知。参考 [PiliPlus PR #3423](https://github.com/bggRGjQaUbCoE/PiliPlus/pull/3423) 的依赖选择，未复制其 GPLv3 应用源码。官网与验证码按需经 HTTPS 加载，不作为应用资产。Windows 使用包内固定 WebView2 SDK 1.0.3650.58／Loader 和 WIL 1.0.220914.1，其许可随产物放在 `data/licenses/webview`。Linux 使用发行版 WebKitGTK 4.1 及其辅助进程，版权和精确 binary/source 版本保留于包内 distro notices；辅助进程路径变换脚本及库修改前后 SHA-256 同包保留。迁移、来源与验证边界见[全平台 WebView 记录](docs/validation/webview-all-linux-2026-11-14.md)。
 
-应用默认内置 HarmonyOS Sans（简体中文 Regular/Medium/Bold），来源为用户提供的本机字体目录，文件未修改。随字体提供的 HarmonyOS Sans Fonts License Agreement、版权通知与 SHA-256 见 [资源来源](assets/README.md#harmonyos-sans)。完整许可证打包到应用，并通过“关于”中的许可证页展示；设置中可切换为系统默认字体。
+应用内置抖音美好体（Douyin Sans），使用 SIL Open Font License 1.1。字体版本、来源和 SHA-256 见[资源记录](assets/README.md#抖音美好体)。[版权声明与许可证](assets/fonts/douyin_sans/OFL.txt)随应用打包，可在「关于与更新」的许可证页查看。
 
 固定组合：Flutter 3.47.6、Riverpod 3.4.3、go_router 18.0.2、Dio 5.11.1、crypto 3.0.7、Drift 2.35.1、path 1.9.1、path_provider 2.1.6、flutter_secure_storage 11.2.0、qr_flutter 4.1.0、window_manager 0.5.2、canvas_danmaku 0.2.6、media_kit 1.1.11、media_kit_video 1.2.5（上述固定 PiliPlus Git 来源）。各包的许可证以锁定版本包内 `LICENSE` 和生成的 notices 为准。
 
@@ -136,6 +150,8 @@ PiliPlus 应用为 GPLv3，本次仅参考其配置与职责，未复制应用�
 media_kit 的 Dart 包许可不能替代 mpv、FFmpeg、ANGLE 和其子依赖的分发条件。当前仅生成用户本机可运行预览，尚未对外发布、签名或宣称许可审核完成。Android/macOS 原生来源及预期校验在 [媒体包验证](docs/validation/media-packages.md)；未构建下载的资产不能记为已校验。
 
 ## Apple HDR 视频与 JOC 验证依赖
+
+iOS 和 macOS 通过[构建脚本](tool/prepare_ios_mpv.py)在固定 Darwin 配方中加入共享的 [VideoToolbox 视频输出](apple/mpv/vo_apple_samplebuffer.m)和[驱动注册补丁](apple/mpv/samplebuffer.patch)，均按 LGPL-2.1-or-later 分发。视频帧交由 AVFoundation 显示，沿用原有音频驱动和框架替换方式。
 
 iOS 在 [Darwin 构建配方 2c868b30](https://github.com/CKopoer/libmpv-darwin-build/tree/2c868b307e361711f705843dd27e842a275a4f11/bilisail) 的基础上重建 [mpv 41f6a645](https://github.com/mpv-player/mpv/tree/41f6a645068483470267271e1d09966ca3b9f413)。[共享会话补丁](ios/native/mpv/shared-session.patch)使 AudioUnit 与 JOC 均沿用应用配置的混音选项。[硬件帧截图补丁](ios/native/mpv/screenshot-hardware-frame.patch)来自 [mpv 上游提交 c66204b6](https://github.com/mpv-player/mpv/commit/c66204b69ba201cf6611daae7e515442eed4b9cd)。两份补丁均按 LGPL-2.1-or-later 分发。[构建脚本](tool/prepare_ios_mpv.py)固定源码提交和 SHA-256，静态依赖沿用配方中的清单。分发时保留对应版本的脚本、补丁、上游源码和许可。
 

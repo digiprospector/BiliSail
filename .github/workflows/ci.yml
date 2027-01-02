@@ -192,7 +192,7 @@ jobs:
           ruby -c tool/media-kit-apple-pods.rb
           bash tool/test-linux-downloads.sh
           bash packages/bili_mux/tool/test-apple-framework.sh
-          for script in tool/package-linux.sh tool/setup-linux-build.sh tool/linux-downloads.sh tool/linux-appimage.sh tool/linux-deb.sh tool/linux-runtime-validation.sh; do
+          for script in tool/package-linux.sh tool/linux-package-formats.sh tool/setup-linux-build.sh tool/linux-downloads.sh tool/linux-appimage.sh tool/linux-deb.sh tool/linux-runtime-validation.sh; do
             bash -n "$script"
           done
 
@@ -232,7 +232,7 @@ jobs:
         shell: pwsh
         run: ./tool/check.ps1 -Stage PackageTests -SkipMuxTests -EnforceLockfile
 
-  # Preserve the required quality status while root tests overlap platform builds.
+  # All checks remain mandatory for the workflow and for Release artifact reuse.
   check:
     name: Analyze and test
     if: ${{ always() && needs.prepare.outputs.run-ci != 'false' }}
@@ -256,7 +256,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    needs: [prepare, lint, package-tests, native-mux]
+    needs: prepare
     if: needs.prepare.outputs.run-ci == 'true'
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -304,8 +304,8 @@ jobs:
           xcrun --sdk macosx --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-version
           pod --version
-      - name: Install iOS libmpv build tools
-        if: matrix.target == 'ios-arm64'
+      - name: Install Apple libmpv build tools
+        if: startsWith(matrix.target, 'macos-') || matrix.target == 'ios-arm64'
         shell: bash
         run: brew install meson ninja pkg-config
       - uses: ./.github/actions/restore-flutter
@@ -313,13 +313,23 @@ jobs:
         with:
           architecture: ${{ matrix.arch }}
           cache-sdk: ${{ matrix.cache_sdk }}
-      - name: Save shared Apple ARM64 SDK
-        if: needs.prepare.outputs.cache-write == 'true' && matrix.cache_writer && matrix.cache_sdk && steps.flutter.outputs.sdk-hit != 'true'
+      - name: Precache Windows Flutter engine
+        id: windows-engine
+        if: runner.os == 'Windows' && needs.prepare.outputs.cache-write == 'true' && matrix.cache_writer && matrix.cache_sdk && steps.flutter.outputs.sdk-hit != 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          . ./tool/build-dependency-command.ps1
+          Invoke-BuildDependencyCommand flutter @('precache', '--windows')
+      - name: Save pinned platform Flutter SDK
+        if: >-
+          needs.prepare.outputs.cache-write == 'true' && matrix.cache_writer && matrix.cache_sdk &&
+          steps.flutter.outputs.sdk-hit != 'true' && (runner.os != 'Windows' || steps.windows-engine.outcome == 'success')
         uses: ./.github/actions/save-ci-cache
         with:
           key: ${{ steps.flutter.outputs.sdk-key }}
           path: ${{ steps.flutter.outputs.sdk-path }}
-          reserve-bytes: '2800000000'
+          reserve-bytes: ${{ runner.os == 'Windows' && '1200000000' || '2800000000' }}
       - name: Set up the Android mux compiler
         if: (matrix.target == 'android-arm64' || matrix.target == 'android-armv7')
         shell: bash
@@ -410,6 +420,15 @@ jobs:
           cache: ${{ needs.prepare.outputs.cache-write == 'true' }}
           msystem: ${{ steps.mux-cache.outputs.msystem }}
           install: ${{ steps.mux-cache.outputs.install }}
+      - name: Download and verify the pinned Windows video SDK
+        if: startsWith(matrix.target, 'windows-')
+        shell: pwsh
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          $sdk = ./tool/prepare-windows-layered-sdk.ps1 -Target $env:BUILD_TARGET
+          "BILISAIL_WINDOWS_LAYERED_SDK=$($sdk.Path)" >> $env:GITHUB_ENV
+          "BILISAIL_WINDOWS_LAYERED_SHA256=$($sdk.Sha256)" >> $env:GITHUB_ENV
       - name: Build and package preview
         id: package
         timeout-minutes: ${{ startsWith(matrix.target, 'macos-') && 30 || 90 }}
@@ -456,6 +475,10 @@ jobs:
             if ((Get-Item -LiteralPath "$component/bili_mux.dll").LastWriteTimeUtc -ne $before) {
               throw 'A verified Windows mux cache hit recompiled the DLL.'
             }
+          } else {
+            $message = "$env:BUILD_TARGET built without a reusable mux snapshot. Check Mux component preparation and tool/windows-mux-toolchains.json."
+            Write-Host "::warning::$message"
+            $message >> $env:GITHUB_STEP_SUMMARY
           }
       - name: Save verified native mux component
         if: >-
@@ -468,12 +491,11 @@ jobs:
           reserve-bytes: '100000000'
       - name: Upload build stage timings
         if: always() && steps.package.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-${{ needs.prepare.outputs.version }}-build-timings
           path: artifacts/${{ matrix.target }}/diagnostics/build-timings.json
           if-no-files-found: ignore
-          retention-days: 14
       # The build marks Pub ready only after strict resolution, before native
       # work. Preserve those downloads even if compilation or packaging fails.
       - name: Save platform Pub dependencies
@@ -485,8 +507,16 @@ jobs:
         with:
           key: ${{ steps.flutter.outputs.pub-key }}
           path: ${{ steps.flutter.outputs.pub-path }}
-      - name: Save Gradle dependencies
+      - name: Warm both Flutter ARM engines for the shared Gradle cache
+        id: engines
         if: needs.prepare.outputs.cache-write == 'true' && matrix.gradle_writer && steps.gradle.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        working-directory: android
+        shell: bash
+        run: bash ./gradlew -Ptarget-platform=android-arm,android-arm64 :app:warmFlutterReleaseEngines
+      - name: Save Gradle dependencies
+        if: steps.engines.outcome == 'success'
         uses: ./.github/actions/save-ci-cache
         with:
           path: ~/.gradle/caches
@@ -508,36 +538,33 @@ jobs:
         run: ./tool/collect-build-diagnostics.ps1 -Destination artifacts/${{ matrix.target }}/diagnostics
       - name: Upload Windows build diagnostics
         if: failure() && startsWith(matrix.target, 'windows-')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-build-diagnostics
           path: artifacts/${{ matrix.target }}/diagnostics/
           if-no-files-found: warn
-          retention-days: 14
       - name: Upload packages and checksums
         if: matrix.target != 'windows-x64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-${{ needs.prepare.outputs.version }}-packages
           path: artifacts/${{ matrix.target }}/release/*
           if-no-files-found: error
-          retention-days: 14
           compression-level: 0
       - name: Upload Windows x64 installer (EXE)
         if: matrix.target == 'windows-x64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-${{ needs.prepare.outputs.version }}-exe
           path: |
             artifacts/${{ matrix.target }}/release/*.exe
             artifacts/${{ matrix.target }}/release/*.exe.sha256
           if-no-files-found: error
-          retention-days: 14
           compression-level: 0
       - name: Upload macOS smoke results
         if: (failure() || cancelled()) && startsWith(matrix.target, 'macos-')
         timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-smoke-diagnostics
           path: |
@@ -545,7 +572,6 @@ jobs:
             artifacts/${{ matrix.target }}/validation/*.crash.json
             artifacts/${{ matrix.target }}/validation/*.sample.json
           if-no-files-found: warn
-          retention-days: 14
 
   native-mux:
     name: MP4 and MKV native regression

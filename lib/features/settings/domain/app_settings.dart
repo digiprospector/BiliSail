@@ -1,6 +1,8 @@
 import 'package:bili_player/android_audio_output.dart';
 export 'package:bili_player/android_audio_output.dart';
 import 'package:bili_player/playback_cache_limits.dart';
+import 'package:bili_player/video_enhancements.dart';
+export 'package:bili_player/video_enhancements.dart' show SuperResolution;
 
 import '../../../domain/playback_rates.dart';
 import '../../../domain/app_orientation.dart';
@@ -21,7 +23,10 @@ export '../../../domain/video_continuation.dart';
 import '../../../domain/playback_network.dart';
 import '../../../domain/playback_progress_reporting.dart';
 import 'shortcut_settings.dart';
+import 'home_tab_order.dart';
+export 'home_tab_order.dart';
 import 'app_update.dart' show normalizeUpdateMirror;
+import '../../../domain/content_filter.dart';
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../domain/wheel_scroll_animation.dart';
@@ -43,7 +48,7 @@ enum MobileMiniPlayerMode {
   final String label;
 }
 
-enum AppThemePreference { system, light, dark }
+enum AppThemePreference { system, light, dark, darkNeutral }
 
 enum AndroidInterfaceMode { automatic, standard, television }
 
@@ -68,9 +73,36 @@ enum PlayerControlsMode { click, dynamic }
 
 enum PlayerDoubleTapAction { playPause, toggleFullscreen }
 
+enum FeaturedOverlayMode {
+  shown('默认显示'),
+  hidden('默认隐藏'),
+  followControls('跟随播放控件');
+
+  const FeaturedOverlayMode(this.label);
+  final String label;
+
+  static final choices = Map<FeaturedOverlayMode, String>.unmodifiable({
+    for (final mode in values) mode: mode.label,
+  });
+}
+
+enum SubtitlePreference {
+  off('默认不显示字幕'),
+  preferNonAi('优先选择非 AI 字幕'),
+  skipAi('跳过 AI 字幕'),
+  allowAiWhenMuted('静音下允许 AI 字幕');
+
+  const SubtitlePreference(this.label);
+  final String label;
+
+  static final choices = Map<SubtitlePreference, String>.unmodifiable({
+    for (final preference in values) preference: preference.label,
+  });
+}
+
 enum SwipeVolumeTarget { system, player }
 
-enum AppFontPreference { douyinSans, harmonyOsSans, system, installed }
+enum AppFontPreference { douyinSans, system, installed }
 
 enum InterfaceScalePreference {
   automatic(null),
@@ -92,12 +124,11 @@ enum InterfaceScalePreference {
       values.where((item) => item.percent == value).firstOrNull ?? automatic;
 }
 
-enum DanmakuFontPreference { system, harmonyOsSans, installed, douyinSans }
+enum DanmakuFontPreference { system, installed, douyinSans }
 
 enum SubtitleFontPreference {
   interface(null),
   system(AppFontPreference.system),
-  harmonyOsSans(AppFontPreference.harmonyOsSans),
   douyinSans(AppFontPreference.douyinSans),
   installed(AppFontPreference.installed);
 
@@ -108,7 +139,6 @@ enum SubtitleFontPreference {
 extension AppFontFamily on AppFontPreference {
   String? resolveFamily(String installedFamily) => switch (this) {
     AppFontPreference.douyinSans => 'Douyin Sans',
-    AppFontPreference.harmonyOsSans => 'HarmonyOS Sans',
     AppFontPreference.system => null,
     AppFontPreference.installed =>
       installedFamily.isEmpty ? null : installedFamily,
@@ -118,7 +148,6 @@ extension AppFontFamily on AppFontPreference {
 extension DanmakuFontFamily on DanmakuFontPreference {
   String? resolveFamily(String installedFamily) => switch (this) {
     DanmakuFontPreference.douyinSans => 'Douyin Sans',
-    DanmakuFontPreference.harmonyOsSans => 'HarmonyOS Sans',
     DanmakuFontPreference.system => null,
     DanmakuFontPreference.installed =>
       installedFamily.isEmpty ? null : installedFamily,
@@ -131,7 +160,11 @@ enum SponsorBlockMode { disabled, manual, automatic }
 
 enum PlaybackBackendPreference { mediaKit }
 
-enum AndroidVideoOutputPreference { renderedTexture, directTexture }
+enum AndroidVideoOutputPreference {
+  renderedTexture,
+  directTexture,
+  layeredSurface,
+}
 
 enum WindowsHdrSwitch {
   off,
@@ -158,6 +191,9 @@ final class AppSettings {
   static const defaultPlaybackTabLimit = 16;
   static const maxPlaybackTabLimit = 64;
   static const defaultFeaturedOverlayBackgroundOpacity = 54.0;
+  static const defaultAndroidVideoOutput =
+      AndroidVideoOutputPreference.layeredSurface;
+  static const defaultNativeVideoLayer = true;
 
   static const defaultPlaybackCache = (
     videoForwardMiB: defaultForwardCacheMiB,
@@ -167,21 +203,26 @@ final class AppSettings {
 
   AppSettings({
     this.recommendations = const RecommendationSettings.defaults(),
+    this.commentFilter = const ContentFilter.disabled(),
+    this.dynamicFilter = const ContentFilter.disabled(),
     this.shortcuts = const ShortcutSettings.defaults(),
     this.theme = AppThemePreference.system,
     this.orientation = AppOrientationPreference.automatic,
+    this.fullScreenDirection = FullScreenDirection.automatic,
     this.appIcon = AppIconPreference.bilisail,
     this.navigationMode = defaultNavigationMode,
     this.androidInterfaceMode = AndroidInterfaceMode.automatic,
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.recognizeClipboardLinks = true,
     this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
-    this.showFeaturedNavigation = true,
+    Set<HomeTab> hiddenHomeTabs = const {},
+    this.homeTabOrder = const HomeTabOrder(),
     this.showSidebarInPlaybackTabs = false,
     this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
@@ -204,6 +245,7 @@ final class AppSettings {
     this.wheelScrollDistanceMultiplier = 1,
     this.wheelScrollDurationMultiplier = defaultWheelScrollDurationMultiplier,
     this.danmakuEnabled = true,
+    this.keepLiveSuperChats = false,
     this.danmakuShowVip = true,
     this.danmakuOpacity = 0.8,
     this._danmakuFontScale = 1.0,
@@ -213,6 +255,7 @@ final class AppSettings {
     this.featuredAutoPlay = true,
     this.featuredAutoAdvance = false,
     this.backgroundPlayback = true,
+    this.windowsMediaControls = true,
     this.mobileMiniPlayerMode = MobileMiniPlayerMode.inApp,
     this.autoMiniPlayerOnBack = false,
     this.allowAudioMixing = false,
@@ -231,6 +274,7 @@ final class AppSettings {
     this.highEnergyProgressEnabled = false,
     this.playerControlsMode = PlayerControlsMode.click,
     this.playerDoubleTapAction = PlayerDoubleTapAction.toggleFullscreen,
+    this.featuredOverlayMode = FeaturedOverlayMode.shown,
     this.featuredOverlayBackgroundOpacity =
         defaultFeaturedOverlayBackgroundOpacity,
     this.fullscreenSwipeControls = true,
@@ -247,10 +291,14 @@ final class AppSettings {
     this.preferredVideoCodec = VideoCodecPreference.h264,
     this.mediaCdn = MediaCdnPreference.automatic,
     this.directedTrafficEnabled = false,
+    this.superResolution = SuperResolution.off,
+    this.animeOnlySuperResolution = true,
+    this.frameInterpolation = false,
     this.videoDecoding = VideoDecodingPreference.automatic,
     this.windowsHdrSwitch = WindowsHdrSwitch.off,
     this.playbackBackend = PlaybackBackendPreference.mediaKit,
-    this.androidVideoOutput = AndroidVideoOutputPreference.renderedTexture,
+    this.androidVideoOutput = defaultAndroidVideoOutput,
+    this.nativeVideoLayer = defaultNativeVideoLayer,
     this.androidAudioOutput = defaultAndroidAudioOutput,
     this.playbackCache = defaultPlaybackCache,
     this.defaultPlaybackRate = 1.0,
@@ -268,16 +316,17 @@ final class AppSettings {
     this.danmakuScrollEnabled = true,
     this.danmakuTopEnabled = true,
     this.danmakuBottomEnabled = true,
-    this.danmakuFont = DanmakuFontPreference.harmonyOsSans,
+    this.danmakuFont = DanmakuFontPreference.douyinSans,
     this.danmakuSystemFontFamily = '',
     this.danmakuBold = false,
     this.danmakuStyle = DanmakuStylePreference.shadow,
+    this.danmakuInteractionEnabled = false,
     this.danmakuMergeDuplicates = false,
     this.danmakuBlockColored = false,
     this.danmakuMinimumWeight = 0,
     this.danmakuOffset = Duration.zero,
     List<String> danmakuBlockedWords = const [],
-    this.subtitlesEnabled = false,
+    this.subtitlePreference = SubtitlePreference.off,
     this.subtitleFont = SubtitleFontPreference.interface,
     this.subtitleSystemFontFamily = '',
     this.subtitleFontScale = 1.0,
@@ -287,7 +336,10 @@ final class AppSettings {
     this.sponsorBlockServerUrl = '',
     this.sponsorBlockBottomPadding = 120.0,
     List<String> sponsorBlockCategories = supportedSponsorCategories,
-  }) : playbackMode =
+  }) : hiddenHomeTabs = Set.unmodifiable(
+         hiddenHomeTabs.where(HomeTab.optional.contains),
+       ),
+       playbackMode =
            playbackMode ??
            (continuousPlayback == true || continuousRelatedPlayback
                ? PlaybackMode.continuous
@@ -308,19 +360,23 @@ final class AppSettings {
   /// Constant defaults have no caller-owned collection inputs.
   const AppSettings.defaults({
     this.orientation = AppOrientationPreference.automatic,
+    this.fullScreenDirection = FullScreenDirection.automatic,
     this.recommendations = const RecommendationSettings.defaults(),
+    this.commentFilter = const ContentFilter.disabled(),
+    this.dynamicFilter = const ContentFilter.disabled(),
     this.shortcuts = const ShortcutSettings.defaults(),
     this.navigationMode = defaultNavigationMode,
     this.androidInterfaceMode = AndroidInterfaceMode.automatic,
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.recognizeClipboardLinks = true,
     this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
-    this.showFeaturedNavigation = true,
+    this.homeTabOrder = const HomeTabOrder(),
     this.showSidebarInPlaybackTabs = false,
     this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
@@ -339,6 +395,7 @@ final class AppSettings {
     this.androidDanmakuDefaults,
     this.playerControlsMode = PlayerControlsMode.click,
     this.playerDoubleTapAction = PlayerDoubleTapAction.toggleFullscreen,
+    this.featuredOverlayMode = FeaturedOverlayMode.shown,
     this.featuredOverlayBackgroundOpacity =
         defaultFeaturedOverlayBackgroundOpacity,
     this.fullscreenSwipeControls = true,
@@ -361,6 +418,7 @@ final class AppSettings {
        wheelScrollDistanceMultiplier = 1,
        wheelScrollDurationMultiplier = defaultWheelScrollDurationMultiplier,
        danmakuEnabled = true,
+       keepLiveSuperChats = false,
        danmakuShowVip = true,
        danmakuOpacity = 0.8,
        danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
@@ -368,6 +426,7 @@ final class AppSettings {
        featuredAutoPlay = true,
        featuredAutoAdvance = false,
        backgroundPlayback = true,
+       windowsMediaControls = true,
        autoMiniPlayerOnBack = false,
        allowAudioMixing = false,
        defaultShowComments = false,
@@ -387,10 +446,14 @@ final class AppSettings {
        preferredVideoCodec = VideoCodecPreference.h264,
        mediaCdn = MediaCdnPreference.automatic,
        directedTrafficEnabled = false,
+       superResolution = SuperResolution.off,
+       animeOnlySuperResolution = true,
+       frameInterpolation = false,
        videoDecoding = VideoDecodingPreference.automatic,
        windowsHdrSwitch = WindowsHdrSwitch.off,
        playbackBackend = PlaybackBackendPreference.mediaKit,
-       androidVideoOutput = AndroidVideoOutputPreference.renderedTexture,
+       androidVideoOutput = defaultAndroidVideoOutput,
+       nativeVideoLayer = defaultNativeVideoLayer,
        androidAudioOutput = defaultAndroidAudioOutput,
        playbackCache = defaultPlaybackCache,
        defaultPlaybackRate = 1.0,
@@ -407,15 +470,16 @@ final class AppSettings {
        danmakuScrollEnabled = true,
        danmakuTopEnabled = true,
        danmakuBottomEnabled = true,
-       danmakuFont = DanmakuFontPreference.harmonyOsSans,
+       danmakuFont = DanmakuFontPreference.douyinSans,
        danmakuSystemFontFamily = '',
        danmakuBold = false,
        danmakuStyle = DanmakuStylePreference.shadow,
+       danmakuInteractionEnabled = false,
        danmakuMergeDuplicates = false,
        danmakuBlockColored = false,
        danmakuMinimumWeight = 0,
        danmakuOffset = Duration.zero,
-       subtitlesEnabled = false,
+       subtitlePreference = SubtitlePreference.off,
        subtitleFont = SubtitleFontPreference.interface,
        subtitleSystemFontFamily = '',
        subtitleFontScale = 1.0,
@@ -425,25 +489,30 @@ final class AppSettings {
        sponsorBlockServerUrl = '',
        autoSkipPgcIntroOutro = false,
        sponsorBlockBottomPadding = 120.0,
+       hiddenHomeTabs = const {},
        _danmakuBlockedWords = const [],
        _sponsorBlockCategories = supportedSponsorCategories;
 
   final ShortcutSettings shortcuts;
   final RecommendationSettings recommendations;
+  final ContentFilter commentFilter, dynamicFilter;
   final AppThemePreference theme;
   final AppOrientationPreference orientation;
+  final FullScreenDirection fullScreenDirection;
   final AppIconPreference appIcon;
   final WorkspaceNavigationMode navigationMode;
   final AndroidInterfaceMode androidInterfaceMode;
   final TvResourceMode tvResourceMode;
   final int tvSafeInsetPercent;
   final bool predictiveBackEnabled;
+  final bool recognizeClipboardLinks;
   final bool transitionAnimations;
   final bool closeTabOnMiddleClick;
   final bool closeTabOnRightClick;
   final bool closeTabOnDoubleClick;
   final NavigationBarMode navigationBarMode;
-  final bool showFeaturedNavigation;
+  final Set<HomeTab> hiddenHomeTabs;
+  final HomeTabOrder homeTabOrder;
   final bool showSidebarInPlaybackTabs;
   final bool fullTextTooltips;
   final SidebarStyle sidebarStyle;
@@ -474,6 +543,7 @@ final class AppSettings {
   final double wheelScrollDistanceMultiplier;
   final double wheelScrollDurationMultiplier;
   final bool danmakuEnabled;
+  final bool keepLiveSuperChats;
   final bool danmakuShowVip;
   final double danmakuOpacity;
   final double _danmakuFontScale;
@@ -495,6 +565,7 @@ final class AppSettings {
   final bool featuredAutoPlay;
   final bool featuredAutoAdvance;
   final bool backgroundPlayback;
+  final bool windowsMediaControls;
   final MobileMiniPlayerMode mobileMiniPlayerMode;
   final bool autoMiniPlayerOnBack;
   final bool allowAudioMixing;
@@ -513,6 +584,7 @@ final class AppSettings {
   final bool highEnergyProgressEnabled;
   final PlayerControlsMode playerControlsMode;
   final PlayerDoubleTapAction playerDoubleTapAction;
+  final FeaturedOverlayMode featuredOverlayMode;
   final double featuredOverlayBackgroundOpacity;
   final bool fullscreenSwipeControls;
   final SwipeVolumeTarget swipeVolumeTarget;
@@ -544,11 +616,15 @@ final class AppSettings {
     return mediaCdn;
   }
 
+  final SuperResolution superResolution;
+  final bool animeOnlySuperResolution;
+  final bool frameInterpolation;
   final VideoDecodingPreference videoDecoding;
   final WindowsHdrSwitch windowsHdrSwitch;
   final PlaybackBackendPreference playbackBackend;
 
   final AndroidVideoOutputPreference androidVideoOutput;
+  final bool nativeVideoLayer;
   final AndroidAudioOutput androidAudioOutput;
   final PlaybackCacheSettings playbackCache;
 
@@ -586,6 +662,7 @@ final class AppSettings {
       danmakuFont.resolveFamily(danmakuSystemFontFamily);
   final bool danmakuBold;
   final DanmakuStylePreference danmakuStyle;
+  final bool danmakuInteractionEnabled;
   final bool danmakuMergeDuplicates;
   final bool danmakuBlockColored;
 
@@ -596,7 +673,8 @@ final class AppSettings {
   final Duration danmakuOffset;
   final List<String> _danmakuBlockedWords;
   List<String> get danmakuBlockedWords => _danmakuBlockedWords;
-  final bool subtitlesEnabled;
+  final SubtitlePreference subtitlePreference;
+  bool get subtitlesEnabled => subtitlePreference != SubtitlePreference.off;
   final SubtitleFontPreference subtitleFont;
   final String subtitleSystemFontFamily;
   String? get subtitleFontFamily =>
@@ -613,23 +691,34 @@ final class AppSettings {
   final List<String> _sponsorBlockCategories;
   List<String> get sponsorBlockCategories => _sponsorBlockCategories;
 
+  AppSettings withHomeTabVisible(HomeTab tab, bool visible) => copyWith(
+    hiddenHomeTabs: visible
+        ? hiddenHomeTabs.difference({tab})
+        : {...hiddenHomeTabs, tab},
+  );
+
   AppSettings copyWith({
     RecommendationSettings? recommendations,
+    ContentFilter? commentFilter,
+    ContentFilter? dynamicFilter,
     ShortcutSettings? shortcuts,
     AppThemePreference? theme,
     AppOrientationPreference? orientation,
+    FullScreenDirection? fullScreenDirection,
     AppIconPreference? appIcon,
     WorkspaceNavigationMode? navigationMode,
     AndroidInterfaceMode? androidInterfaceMode,
     TvResourceMode? tvResourceMode,
     int? tvSafeInsetPercent,
     bool? predictiveBackEnabled,
+    bool? recognizeClipboardLinks,
     bool? transitionAnimations,
     bool? closeTabOnMiddleClick,
     bool? closeTabOnRightClick,
     bool? closeTabOnDoubleClick,
     NavigationBarMode? navigationBarMode,
-    bool? showFeaturedNavigation,
+    Set<HomeTab>? hiddenHomeTabs,
+    HomeTabOrder? homeTabOrder,
     bool? showSidebarInPlaybackTabs,
     bool? fullTextTooltips,
     SidebarStyle? sidebarStyle,
@@ -652,6 +741,7 @@ final class AppSettings {
     double? wheelScrollDistanceMultiplier,
     double? wheelScrollDurationMultiplier,
     bool? danmakuEnabled,
+    bool? keepLiveSuperChats,
     bool? danmakuShowVip,
     double? danmakuOpacity,
     double? danmakuFontScale,
@@ -660,6 +750,7 @@ final class AppSettings {
     bool? featuredAutoPlay,
     bool? featuredAutoAdvance,
     bool? backgroundPlayback,
+    bool? windowsMediaControls,
     MobileMiniPlayerMode? mobileMiniPlayerMode,
     bool? autoMiniPlayerOnBack,
     bool? allowAudioMixing,
@@ -677,6 +768,7 @@ final class AppSettings {
     bool? highEnergyProgressEnabled,
     PlayerControlsMode? playerControlsMode,
     PlayerDoubleTapAction? playerDoubleTapAction,
+    FeaturedOverlayMode? featuredOverlayMode,
     double? featuredOverlayBackgroundOpacity,
     bool? fullscreenSwipeControls,
     SwipeVolumeTarget? swipeVolumeTarget,
@@ -692,10 +784,14 @@ final class AppSettings {
     VideoCodecPreference? preferredVideoCodec,
     MediaCdnPreference? mediaCdn,
     bool? directedTrafficEnabled,
+    SuperResolution? superResolution,
+    bool? animeOnlySuperResolution,
+    bool? frameInterpolation,
     VideoDecodingPreference? videoDecoding,
     WindowsHdrSwitch? windowsHdrSwitch,
     PlaybackBackendPreference? playbackBackend,
     AndroidVideoOutputPreference? androidVideoOutput,
+    bool? nativeVideoLayer,
     AndroidAudioOutput? androidAudioOutput,
     PlaybackCacheSettings? playbackCache,
     double? defaultPlaybackRate,
@@ -717,12 +813,13 @@ final class AppSettings {
     String? danmakuSystemFontFamily,
     bool? danmakuBold,
     DanmakuStylePreference? danmakuStyle,
+    bool? danmakuInteractionEnabled,
     bool? danmakuMergeDuplicates,
     bool? danmakuBlockColored,
     int? danmakuMinimumWeight,
     Duration? danmakuOffset,
     List<String>? danmakuBlockedWords,
-    bool? subtitlesEnabled,
+    SubtitlePreference? subtitlePreference,
     SubtitleFontPreference? subtitleFont,
     String? subtitleSystemFontFamily,
     double? subtitleFontScale,
@@ -736,21 +833,26 @@ final class AppSettings {
   }) => AppSettings(
     shortcuts: shortcuts ?? this.shortcuts,
     recommendations: recommendations ?? this.recommendations,
+    commentFilter: commentFilter ?? this.commentFilter,
+    dynamicFilter: dynamicFilter ?? this.dynamicFilter,
     theme: theme ?? this.theme,
     orientation: orientation ?? this.orientation,
+    fullScreenDirection: fullScreenDirection ?? this.fullScreenDirection,
     appIcon: appIcon ?? this.appIcon,
     navigationMode: navigationMode ?? this.navigationMode,
     androidInterfaceMode: androidInterfaceMode ?? this.androidInterfaceMode,
     tvResourceMode: tvResourceMode ?? this.tvResourceMode,
     tvSafeInsetPercent: tvSafeInsetPercent ?? this.tvSafeInsetPercent,
     predictiveBackEnabled: predictiveBackEnabled ?? this.predictiveBackEnabled,
+    recognizeClipboardLinks:
+        recognizeClipboardLinks ?? this.recognizeClipboardLinks,
     transitionAnimations: transitionAnimations ?? this.transitionAnimations,
     closeTabOnMiddleClick: closeTabOnMiddleClick ?? this.closeTabOnMiddleClick,
     closeTabOnRightClick: closeTabOnRightClick ?? this.closeTabOnRightClick,
     closeTabOnDoubleClick: closeTabOnDoubleClick ?? this.closeTabOnDoubleClick,
     navigationBarMode: navigationBarMode ?? this.navigationBarMode,
-    showFeaturedNavigation:
-        showFeaturedNavigation ?? this.showFeaturedNavigation,
+    hiddenHomeTabs: hiddenHomeTabs ?? this.hiddenHomeTabs,
+    homeTabOrder: homeTabOrder ?? this.homeTabOrder,
     showSidebarInPlaybackTabs:
         showSidebarInPlaybackTabs ?? this.showSidebarInPlaybackTabs,
     fullTextTooltips: fullTextTooltips ?? this.fullTextTooltips,
@@ -778,6 +880,7 @@ final class AppSettings {
     wheelScrollDurationMultiplier:
         wheelScrollDurationMultiplier ?? this.wheelScrollDurationMultiplier,
     danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
+    keepLiveSuperChats: keepLiveSuperChats ?? this.keepLiveSuperChats,
     danmakuShowVip: danmakuShowVip ?? this.danmakuShowVip,
     danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
     danmakuFontScale: danmakuFontScale ?? _danmakuFontScale,
@@ -789,6 +892,7 @@ final class AppSettings {
     featuredAutoPlay: featuredAutoPlay ?? this.featuredAutoPlay,
     featuredAutoAdvance: featuredAutoAdvance ?? this.featuredAutoAdvance,
     backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
+    windowsMediaControls: windowsMediaControls ?? this.windowsMediaControls,
     mobileMiniPlayerMode: mobileMiniPlayerMode ?? this.mobileMiniPlayerMode,
     autoMiniPlayerOnBack: autoMiniPlayerOnBack ?? this.autoMiniPlayerOnBack,
     allowAudioMixing: allowAudioMixing ?? this.allowAudioMixing,
@@ -828,6 +932,7 @@ final class AppSettings {
         highEnergyProgressEnabled ?? this.highEnergyProgressEnabled,
     playerControlsMode: playerControlsMode ?? this.playerControlsMode,
     playerDoubleTapAction: playerDoubleTapAction ?? this.playerDoubleTapAction,
+    featuredOverlayMode: featuredOverlayMode ?? this.featuredOverlayMode,
     featuredOverlayBackgroundOpacity:
         featuredOverlayBackgroundOpacity ??
         this.featuredOverlayBackgroundOpacity,
@@ -851,10 +956,15 @@ final class AppSettings {
     mediaCdn: mediaCdn ?? this.mediaCdn,
     directedTrafficEnabled:
         directedTrafficEnabled ?? this.directedTrafficEnabled,
+    superResolution: superResolution ?? this.superResolution,
+    animeOnlySuperResolution:
+        animeOnlySuperResolution ?? this.animeOnlySuperResolution,
+    frameInterpolation: frameInterpolation ?? this.frameInterpolation,
     videoDecoding: videoDecoding ?? this.videoDecoding,
     windowsHdrSwitch: windowsHdrSwitch ?? this.windowsHdrSwitch,
     playbackBackend: playbackBackend ?? this.playbackBackend,
     androidVideoOutput: androidVideoOutput ?? this.androidVideoOutput,
+    nativeVideoLayer: nativeVideoLayer ?? this.nativeVideoLayer,
     androidAudioOutput: androidAudioOutput ?? this.androidAudioOutput,
     playbackCache: playbackCache ?? this.playbackCache,
     defaultPlaybackRate: defaultPlaybackRate ?? this.defaultPlaybackRate,
@@ -878,6 +988,8 @@ final class AppSettings {
         danmakuSystemFontFamily ?? this.danmakuSystemFontFamily,
     danmakuBold: danmakuBold ?? this.danmakuBold,
     danmakuStyle: danmakuStyle ?? this.danmakuStyle,
+    danmakuInteractionEnabled:
+        danmakuInteractionEnabled ?? this.danmakuInteractionEnabled,
     danmakuMergeDuplicates:
         danmakuMergeDuplicates ?? this.danmakuMergeDuplicates,
     danmakuBlockColored: danmakuBlockColored ?? this.danmakuBlockColored,
@@ -886,7 +998,7 @@ final class AppSettings {
     danmakuBlockedWords: List.unmodifiable(
       danmakuBlockedWords ?? this.danmakuBlockedWords,
     ),
-    subtitlesEnabled: subtitlesEnabled ?? this.subtitlesEnabled,
+    subtitlePreference: subtitlePreference ?? this.subtitlePreference,
     subtitleFont: subtitleFont ?? this.subtitleFont,
     subtitleSystemFontFamily:
         subtitleSystemFontFamily ?? this.subtitleSystemFontFamily,

@@ -1,3 +1,4 @@
+import com.flutter.gradle.tasks.CopyFlutterJniLibsTask
 import java.util.Base64
 
 plugins {
@@ -11,6 +12,7 @@ val isDevelopmentBuild = providers.gradleProperty("bilisailDevelopmentBuild").ma
     require(it == "true" || it == "false") { "bilisailDevelopmentBuild must be true or false." }
     it.toBoolean()
 }.getOrElse(false)
+val surfaceProbe = isDevelopmentBuild && providers.gradleProperty("bilisailSurfaceProbe").orNull == "true"
 
 // Keep these bounds and the formula aligned with tool/android-version.ps1.
 fun compactAndroidVersionCode(versionName: String, build: Int): Int {
@@ -93,6 +95,9 @@ android {
         applicationId = "dev.bilisail.bilisail"
         applicationIdSuffix = if (isDevelopmentBuild) ".test" else null
         manifestPlaceholders["bilisailAppLabel"] = if (isDevelopmentBuild) "BiliSail 测试版" else "BiliSail"
+        manifestPlaceholders["probeImpeller"] = surfaceProbe && providers.gradleProperty("bilisailProbeImpeller").orNull == "true"
+        manifestPlaceholders["probeHcpp"] = surfaceProbe && providers.gradleProperty("bilisailProbeHcpp").orNull == "true"
+        manifestPlaceholders["surfaceProbe"] = surfaceProbe
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24
@@ -140,10 +145,35 @@ flutter {
     source = "../.."
 }
 
-apply(from = rootProject.file("patches/media_kit/android-audio.gradle"))
+// Native Assets supplies the complete, checksum-pinned media-kit bundle.
+// Keep the emulator restriction even when a development build was cached.
+tasks.withType<CopyFlutterJniLibsTask>().configureEach {
+    inputs.property("bilisailDevelopmentBuild", isDevelopmentBuild)
+    if (!isDevelopmentBuild) {
+        doFirst {
+            require("android-x64" !in targetPlatforms.get()) {
+                "android-x64 is restricted to local development builds."
+            }
+        }
+    }
+}
 
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.9.2")
     testImplementation("junit:junit:4.13.2")
+}
+
+// The CI cache writer builds one APK. Resolve both engine JARs using the
+// Flutter plugin's pinned dependencies without building a second APK.
+tasks.register("warmFlutterReleaseEngines") {
+    val modules = setOf("arm64_v8a_release", "armeabi_v7a_release")
+    val engines = configurations["releaseApi"].dependencies.filter {
+        it.group == "io.flutter" && it.name in modules
+    }
+    val artifacts = configurations.detachedConfiguration(*engines.toTypedArray())
+    doLast {
+        check(engines.map { it.name }.toSet() == modules) { "Expected both Flutter ARM release engines" }
+        artifacts.resolve().forEach { logger.lifecycle("Cached ${it.name}") }
+    }
 }
 

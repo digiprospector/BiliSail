@@ -13,6 +13,7 @@ import '../../../domain/app_failure.dart';
 import '../../../core/logging/playback_diagnostic_log.dart'
     show LiveRecoveryOutcome, OpenedPlaybackRoute;
 import '../../../core/platform/playback_audio_focus.dart';
+import '../../../domain/keyword_index.dart';
 import '../../../domain/media_cdn.dart' show mediaCdnDeadline;
 import '../../../domain/playback_network.dart';
 import '../../../domain/request_cancellation.dart';
@@ -23,6 +24,7 @@ import '../domain/high_energy_trend.dart';
 import '../domain/subtitle_cue_index.dart';
 import '../domain/content_playback.dart';
 import '../domain/comment_window.dart';
+import '../domain/danmaku_interaction.dart';
 import '../domain/featured_playback_limits.dart';
 import '../domain/sponsor_repository.dart';
 import '../domain/playback_history_repository.dart';
@@ -43,6 +45,15 @@ part 'playback_session_audio.dart';
 
 enum SponsorLoadState { idle, disabled, loading, loaded, failed }
 
+Duration? _cloudStart(Duration? position, Duration duration) {
+  if (position == null || position.isNegative) return null;
+  if (duration > Duration.zero) {
+    if (position > duration + const Duration(seconds: 1)) return null;
+    if (position >= duration - const Duration(seconds: 5)) return Duration.zero;
+  }
+  return position;
+}
+
 final playbackSessionProvider = Provider<PlaybackSession>(
   (ref) => throw UnimplementedError('PlaybackSession'),
   dependencies: const [],
@@ -59,6 +70,7 @@ class PlaybackSession extends ChangeNotifier {
     required this.progress,
     required this.accountScope,
     this.audioFocus,
+    this.readSystemVolume,
     this.cardPreviews,
     this.sponsorRepository,
     this.contentRepository,
@@ -153,11 +165,7 @@ class PlaybackSession extends ChangeNotifier {
           return;
         }
         unawaited(_releaseAudioFocus());
-        error =
-            contentTarget is OfflinePlaybackTarget &&
-                failure.kind != PlayerFailureKind.audioOutput
-            ? '本地视频播放失败，文件可能无法解码或已不可访问'
-            : failure.message;
+        _setPlayerError(failure, offlineMessage: '本地视频播放失败，文件可能无法解码或已不可访问');
         _notify();
       }),
     );
@@ -165,6 +173,7 @@ class PlaybackSession extends ChangeNotifier {
 
   final SponsorRepository? sponsorRepository;
   final PlaybackAudioFocus? audioFocus;
+  final Future<double> Function()? readSystemVolume;
   late final PlaybackAudioListener _focusListener = _onAudioFocus;
   int? _interruptedGeneration;
   int _audioIntentRevision = 0;
@@ -190,7 +199,33 @@ class PlaybackSession extends ChangeNotifier {
   final PlaybackVolumeMemory _volumeMemory;
   final PlaybackListeningMode _listeningMode;
   AppSettings _settings = const AppSettings.defaults();
+  KeywordIndex? _blockedWords;
   List<double> get playbackRates => _settings.playbackRates;
+  SuperResolution? _superResolutionOverride;
+
+  bool get supportsVideoEnhancements =>
+      !isLive && !_audioOnly && _featuredOwner == null;
+
+  VideoEnhancements get videoEnhancements {
+    if (!supportsVideoEnhancements) return noVideoEnhancements;
+    final target = contentTarget;
+    final automatic =
+        !_settings.animeOnlySuperResolution ||
+        target is PgcPlaybackTarget && target.isAnimation;
+    return (
+      superResolution:
+          _superResolutionOverride ??
+          (automatic ? _settings.superResolution : SuperResolution.off),
+      interpolation: _settings.frameInterpolation,
+    );
+  }
+
+  void setCurrentSuperResolution(SuperResolution mode) {
+    if (!supportsVideoEnhancements || _disposed) return;
+    _superResolutionOverride = mode;
+    _notify();
+  }
+
   bool autoSwitchSystemHdr({required bool fullScreen}) =>
       _settings.windowsHdrSwitch.allows(fullScreen: fullScreen);
   RequestCancellation? _sponsorCancellation;
@@ -539,7 +574,9 @@ class PlaybackSession extends ChangeNotifier {
 
   /// Index in the selected live stream's server-ordered url_info list.
   int get liveLine => _liveLine;
-  String? _subtitlePreference;
+  // Only explicit choices survive a reopen. Automatic selection depends on
+  // the current tracks, voice and mute state.
+  String? _manualSubtitleKey;
   PlaybackVoice _voice = const PlaybackVoice.original();
   List<PlaybackVoice> _voices = const [];
   final snapshots = ValueNotifier(
@@ -563,6 +600,7 @@ class PlaybackSession extends ChangeNotifier {
   final _prefetchFailedSegments = <int>{};
   RequestCancellation? _sourceCancellation;
   RequestCancellation? _cloudResumeCancellation;
+  Duration? _unverifiedStart;
   int _resumeRevision = 0;
   RequestCancellation? _subtitleCancellation;
   int _generation = 0;
@@ -686,7 +724,7 @@ class PlaybackSession extends ChangeNotifier {
           sourceMatchesAccount &&
           playbackModeRevision == modeRevision) {
         _desiredPlaying = false;
-        error = failure.message;
+        _setCommandError(failure);
         _notify();
       }
     } finally {
@@ -700,7 +738,41 @@ class PlaybackSession extends ChangeNotifier {
       (media?.audio?.urls.isNotEmpty ?? false);
   String get title => contentTitle ?? detail?.summary.title ?? '播放器';
   PlaybackMedia? media;
-  String? error;
+  ({String message, bool video})? _error;
+  String? get error => _error?.message;
+  set error(String? message) =>
+      _error = message == null ? null : (message: message, video: false);
+
+  bool get hasVideoPlaybackError =>
+      _error?.video == true && !isLive && !audioOnly;
+
+  // A terminal failure can arrive on both the engine stream and the command
+  // future. An isolated command error doesn't imply the video stopped.
+  void _setCommandError(PlayerFailure failure) {
+    _error = (
+      message: failure.message,
+      video:
+          engine.currentSnapshot.phase == PlaybackPhase.failed &&
+          failure.kind != PlayerFailureKind.audioOutput,
+    );
+  }
+
+  void _setPlayerError(
+    PlayerFailure failure, {
+    required String offlineMessage,
+  }) {
+    if (failure.kind == PlayerFailureKind.audioOutput) {
+      error = failure.message;
+      return;
+    }
+    _error = (
+      message: contentTarget is OfflinePlaybackTarget
+          ? offlineMessage
+          : failure.message,
+      video: true,
+    );
+  }
+
   String? auxiliaryMessage;
   List<SubtitleTrack> subtitleTracks = const [];
   List<SubtitleCue> _subtitleCues = const [];
@@ -885,6 +957,35 @@ class PlaybackSession extends ChangeNotifier {
 
   bool get danmakuEnabled => _settings.danmakuEnabled;
 
+  /// Resolve just the selected millisecond in the existing segment indexes.
+  /// A paint ID by itself is not evidence of a writable remote comment.
+  DanmakuTarget? danmakuTarget(DanmakuHit hit) {
+    final at = hit.at;
+    final cid = danmakuCid;
+    final positiveId = RegExp(r'^[1-9]\d*$');
+    if (at == null ||
+        cid == null ||
+        !sourceMatchesAccount ||
+        (contentTarget != null && contentTarget is! PgcPlaybackTarget) ||
+        !positiveId.hasMatch(cid) ||
+        !positiveId.hasMatch(hit.id)) {
+      return null;
+    }
+    bool matches(TimedComment event) =>
+        event.id == hit.id && event.text == hit.text && event.position == at;
+    if (_sentComments.any((event) => event.id == hit.id)) {
+      return (cid: cid, dmid: hit.id, own: true);
+    }
+    for (final segment in _segments.values) {
+      for (final event in segment.between(at, at)) {
+        if (matches(event) && event.interactionCid?.toString() == cid) {
+          return (cid: cid, dmid: hit.id, own: false);
+        }
+      }
+    }
+    return null;
+  }
+
   String? get danmakuCid => switch (contentTarget) {
     LivePlaybackTarget() => null,
     PgcPlaybackTarget(:final cid) => cid ?? part?.cid,
@@ -942,7 +1043,9 @@ class PlaybackSession extends ChangeNotifier {
       target: contentTarget,
       scope: _scope,
       epoch: _epoch,
-      position: finishedClip
+      position: _cloudResumeCancellation != null || _unverifiedStart != null
+          ? null
+          : finishedClip
           ? Duration.zero
           : preparing
           ? _openingPosition ?? previous?.position
@@ -959,7 +1062,7 @@ class PlaybackSession extends ChangeNotifier {
       desiredPlaying: finishedClip
           ? _settings.featuredAutoPlay
           : _desiredPlaying,
-      subtitleLabel: _subtitlePreference,
+      subtitleLabel: _manualSubtitleKey,
       voice: _voice,
       audioQuality: _audioQuality,
     );
@@ -1082,7 +1185,7 @@ class PlaybackSession extends ChangeNotifier {
     // their source must not imply that a surface is being presented again.
     _ownerVisible = visible;
     if (!visible) _suspendCommentPresentation();
-    _subtitlePreference = restored?.subtitleLabel;
+    _manualSubtitleKey = restored?.subtitleLabel;
     final nextIntent = _nextSourceIntent;
     final validIntent =
         nextIntent != null &&
@@ -1406,15 +1509,24 @@ class PlaybackSession extends ChangeNotifier {
       _saveProgress,
     );
     _localResumeFailed = false;
-    _cancelCloudResume();
-    final resumeRevision = _resumeRevision;
-    final mediaReady = Completer<bool>();
-    final cancellation = RequestCancellation();
-    _sourceCancellation = cancellation;
     final samePart =
         detail?.summary.id == video?.summary.id &&
         part?.playbackKey == selected?.playbackKey &&
         contentTarget == target;
+    // A quality/voice switch or retry can keep the provisional position, but
+    // cancelling its read does not make that position safe to upload.
+    _cancelCloudResume(
+      keepUnverified:
+          samePart &&
+          !useRouteAttribution &&
+          position != null &&
+          sourceMatchesAccount,
+    );
+    final resumeRevision = _resumeRevision;
+    final mediaReady = Completer<bool>();
+    final cancellation = RequestCancellation();
+    _sourceCancellation = cancellation;
+    if (!samePart) _superResolutionOverride = null;
     if (!samePart || requestedAudioOnly) _suppressedVolume = null;
     _audioQuality = audioQuality ?? (samePart ? _audioQuality : null);
     final requestedAudioQuality = _audioQuality;
@@ -1436,7 +1548,7 @@ class PlaybackSession extends ChangeNotifier {
       _desiredPlaying = desiredPlaying;
     } else if (!samePart) {
       _desiredPlaying = true;
-      _subtitlePreference = null;
+      _manualSubtitleKey = null;
     }
     if (sleepTimer.elapsed) _desiredPlaying = false;
     final oldRate =
@@ -1639,6 +1751,24 @@ class PlaybackSession extends ChangeNotifier {
         },
       );
       final resolution = resolveMedia();
+      // Start the existing subtitle/chapter request behind playurl. Never
+      // include it in the operations required to open the native source.
+      final metadata = metadataRepository;
+      Future<PlaybackMetadata>? openingMetadata;
+      PlaybackMetadata? readyMetadata;
+      if (readResume &&
+          target == null &&
+          scope.startsWith('user:') &&
+          metadata != null) {
+        openingMetadata = Future.sync(
+          () => metadata.metadata(video, selected, cancellation: cancellation),
+        );
+        // Observe errors immediately, even if resolution fails or the source
+        // changes. Both consumers still see the original result or failure.
+        openingMetadata.then<void>((value) {
+          readyMetadata = value;
+        }).ignore();
+      }
       // Resolution initializes the repository's source context synchronously.
       // Fetch the preview index alongside it, without delaying playback.
       unawaited(ensureStoryboard());
@@ -1723,11 +1853,19 @@ class PlaybackSession extends ChangeNotifier {
                 (_settings.resumePlayback && video != null && selected != null
                     ? _resumePosition(
                         localResume,
-                        resolved.duration,
+                        resolved,
                         generation,
                         cancellation,
                         mediaReady.future,
                         resumeRevision,
+                        metadataPosition: readyMetadata?.positionFor(scope),
+                        readMetadata: target == null && metadata != null
+                            ? () => openingMetadata ??= metadata.metadata(
+                                video,
+                                selected,
+                                cancellation: cancellation,
+                              )
+                            : null,
                       )
                     : Duration.zero);
       if (!isCurrent()) return;
@@ -1827,11 +1965,24 @@ class PlaybackSession extends ChangeNotifier {
               : oldVolume,
           audioGainDb: _audioGainFor(resolved),
           videoDecoding: videoDecoding,
+          nativeVideoOutput:
+              _settings.nativeVideoLayer &&
+                  videoDecoding == VideoDecodingMode.automatic &&
+                  videoEnhancements == noVideoEnhancements &&
+                  !openingFeatured &&
+                  !isLive &&
+                  !_audioOnly
+              ? NativeVideoOutputMode.layered
+              : NativeVideoOutputMode.compatible,
           androidVideoOutput: switch (_settings.androidVideoOutput) {
             AndroidVideoOutputPreference.renderedTexture =>
               AndroidVideoOutputMode.renderedTexture,
             AndroidVideoOutputPreference.directTexture =>
               AndroidVideoOutputMode.directTexture,
+            AndroidVideoOutputPreference.layeredSurface =>
+              videoEnhancements == noVideoEnhancements && !openingFeatured
+                  ? AndroidVideoOutputMode.layeredSurface
+                  : AndroidVideoOutputMode.renderedTexture,
           },
           openTimeout: budget,
           hasNetworkAlternative:
@@ -2083,13 +2234,22 @@ class PlaybackSession extends ChangeNotifier {
       _ensureComments(engine.currentSnapshot.position);
       if (!isLive && video != null && selected != null) {
         unawaited(
-          _loadSubtitleTracks(generation, video, selected, cancellation),
+          _loadSubtitleTracks(
+            generation,
+            video,
+            selected,
+            cancellation,
+            openingMetadata,
+          ),
         );
       }
       unawaited(_loadSponsorSegments());
     } on AppFailure catch (failure) {
       if (isCurrent() && failure.kind != AppFailureKind.cancelled) {
-        error = failure.message;
+        _error = (
+          message: failure.message,
+          video: failure.kind == AppFailureKind.playback,
+        );
         _resolving = false;
         _notify();
       }
@@ -2147,7 +2307,7 @@ class PlaybackSession extends ChangeNotifier {
               ((startupNow?.call() ?? _clock.elapsed) -
                   (nativeOpenStarted ?? Duration.zero));
           if (remaining <= Duration.zero) {
-            error = failure.message;
+            _error = (message: failure.message, video: true);
             _resolving = false;
             _notify();
             return;
@@ -2178,14 +2338,16 @@ class PlaybackSession extends ChangeNotifier {
           }
           return;
         }
-        error = failure.kind == PlayerFailureKind.unsupportedVideoColor
-            ? target is OfflinePlaybackTarget
-                  ? '当前设备无法正确显示此离线视频的杜比视界格式'
-                  : '当前设备无法正确显示此视频格式，未取得兼容视频流'
-            : contentTarget is OfflinePlaybackTarget &&
-                  failure.kind != PlayerFailureKind.audioOutput
-            ? '无法播放本地视频，文件可能无法解码或已不可访问'
-            : failure.message;
+        if (failure.kind == PlayerFailureKind.unsupportedVideoColor) {
+          _error = (
+            message: target is OfflinePlaybackTarget
+                ? '当前设备无法正确显示此离线视频的杜比视界格式'
+                : '当前设备无法正确显示此视频格式，未取得兼容视频流',
+            video: true,
+          );
+        } else {
+          _setPlayerError(failure, offlineMessage: '无法播放本地视频，文件可能无法解码或已不可访问');
+        }
         _resolving = false;
         // A reconnect can itself reach EOF before the first frame. Each such
         // open goes through the same rolling live-read budget.
@@ -2200,9 +2362,12 @@ class PlaybackSession extends ChangeNotifier {
       }
     } catch (_) {
       if (isCurrent()) {
-        error = contentTarget is OfflinePlaybackTarget
-            ? '无法打开本地视频，请确认文件存在且格式受支持'
-            : '播放准备失败，请检查网络后重试';
+        _error = (
+          message: contentTarget is OfflinePlaybackTarget
+              ? '无法打开本地视频，请确认文件存在且格式受支持'
+              : '播放准备失败，请检查网络后重试',
+          video: nativeOpenStarted != null,
+        );
         _resolving = false;
         _notify();
       }
@@ -2307,6 +2472,13 @@ class PlaybackSession extends ChangeNotifier {
       _syncDanmaku(value);
     }
     if (!_resolving && media != null) {
+      // Remember real playback even while the resume read is pending. History
+      // is sent in whole seconds, so do not echo the original local second.
+      final start = _unverifiedStart;
+      if (start != null &&
+          (enteredEnded || _advancedFromLocal(start, previous, value))) {
+        _unverifiedStart = null;
+      }
       if (value.phase == PlaybackPhase.playing ||
           enteredEnded ||
           value.phase == PlaybackPhase.paused &&
@@ -2325,8 +2497,27 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
+  bool _advancedFromLocal(
+    Duration start,
+    PlaybackSnapshot previous,
+    PlaybackSnapshot current,
+  ) =>
+      current.position.inSeconds > start.inSeconds &&
+      current.position.inSeconds > previous.position.inSeconds &&
+      current.generation == previous.generation &&
+      previous.phase == PlaybackPhase.playing &&
+      previous.desiredPlaying &&
+      (current.phase == PlaybackPhase.playing ||
+          current.phase == PlaybackPhase.paused) &&
+      !previous.isBuffering &&
+      !current.isBuffering &&
+      !previous.isSeeking &&
+      !current.isSeeking &&
+      !_sponsorSeeking &&
+      _seekTarget == null;
+
   Future<void> _saveProgress({bool report = true}) async {
-    // A temporary start-at-zero position must not replace the resume record.
+    // Neither the provisional local position nor zero is a confirmed resume.
     if (_cloudResumeCancellation != null) return;
     if (_localResumeFailed && snapshots.value.position == Duration.zero) return;
     if (report) _reportProgress(force: true);
@@ -2395,15 +2586,16 @@ class PlaybackSession extends ChangeNotifier {
 
   Duration _resumePosition(
     Duration? local,
-    Duration duration,
+    PlaybackMedia resolved,
     int generation,
     RequestCancellation cancellation,
     Future<bool> mediaReady,
-    int resumeRevision,
-  ) {
+    int resumeRevision, {
+    Duration? metadataPosition,
+    Future<PlaybackMetadata> Function()? readMetadata,
+  }) {
     final scope = _scope;
     final epoch = _epoch;
-    if (local != null) return local;
     if (generation != _generation ||
         cancellation.isCancelled ||
         scope != accountScope() ||
@@ -2412,21 +2604,34 @@ class PlaybackSession extends ChangeNotifier {
     }
     final history = historyRepository;
     final target = _historyTarget;
-    if (history == null ||
-        target == null ||
+    if (target == null ||
         !scope.startsWith('user:') ||
         !_settings.resumePlayback ||
         resumeRevision != _resumeRevision) {
-      return Duration.zero;
+      return local ?? Duration.zero;
     }
+    final cloud =
+        _cloudStart(resolved.cloudPosition, resolved.duration) ??
+        _cloudStart(metadataPosition, resolved.duration);
+    if (cloud != null) return cloud;
+    final Future<Duration?> Function() read;
     final cloudCancellation = RequestCancellation();
+    if (readMetadata != null) {
+      read = () async => (await readMetadata()).positionFor(scope);
+    } else if (history != null) {
+      read = () =>
+          history.read(target, scope: scope, cancellation: cloudCancellation);
+    } else {
+      return local ?? Duration.zero;
+    }
     cancellation.onCancel(cloudCancellation.cancel);
     _cloudResumeCancellation = cloudCancellation;
+    _unverifiedStart = local ?? Duration.zero;
     unawaited(
       _resumeFromCloud(
-        history,
-        target,
-        duration,
+        read,
+        local ?? Duration.zero,
+        resolved.duration,
         generation,
         scope,
         epoch,
@@ -2435,18 +2640,19 @@ class PlaybackSession extends ChangeNotifier {
         resumeRevision,
       ),
     );
-    return Duration.zero;
+    return local ?? Duration.zero;
   }
 
-  void _cancelCloudResume() {
+  void _cancelCloudResume({bool keepUnverified = false}) {
     _resumeRevision++;
     _cloudResumeCancellation?.cancel();
     _cloudResumeCancellation = null;
+    if (!keepUnverified) _unverifiedStart = null;
   }
 
   Future<void> _resumeFromCloud(
-    PlaybackHistoryRepository history,
-    PlaybackHistoryTarget target,
+    Future<Duration?> Function() read,
+    Duration provisional,
     Duration duration,
     int generation,
     String scope,
@@ -2465,52 +2671,59 @@ class PlaybackSession extends ChangeNotifier {
         resumeRevision == _resumeRevision &&
         !cancellation.isCancelled &&
         identical(_cloudResumeCancellation, cancellation);
+    void readFailed() {
+      if (!current()) return;
+      auxiliaryMessage = provisional == Duration.zero
+          ? '云端进度读取失败，本次从头播放'
+          : '云端进度读取失败，本次使用本地进度';
+    }
+
+    var timedOut = false;
     try {
-      final remote = await history.read(
-        target,
-        scope: scope,
-        cancellation: cancellation,
-      );
-      if (!current() ||
-          remote == null ||
-          remote <= Duration.zero ||
-          duration > Duration.zero &&
-              remote >= duration - const Duration(seconds: 5)) {
-        return;
-      }
+      final remote = await read().timeout(const Duration(seconds: 3));
+      if (!current() || remote == null) return;
       if (!await mediaReady ||
           !current() ||
           _mediaGeneration != generation ||
           media == null ||
           error != null ||
-          snapshots.value.phase == PlaybackPhase.ended ||
-          remote <= snapshots.value.position) {
+          snapshots.value.phase == PlaybackPhase.ended) {
         return;
       }
-      final confirmedDuration = snapshots.value.duration;
-      if (confirmedDuration > Duration.zero &&
-          remote >= confirmedDuration - const Duration(seconds: 5)) {
+      final snapshot = snapshots.value;
+      final start = _cloudStart(
+        remote,
+        snapshot.duration > Duration.zero ? snapshot.duration : duration,
+      );
+      if (start == null) return;
+      // A rewind on another device beats a stale local start. Do not rewind
+      // time already played here when we started at or before that position.
+      if (start >= provisional && start <= snapshot.position) {
+        _unverifiedStart = null;
         return;
       }
       // Seeking preserves the latest play/pause intent. Manual seeks cancel
       // this request before entering the engine's serial command queue.
-      await engine.seek(remote);
+      await engine.seek(start);
       if (!current()) return;
+      _unverifiedStart = null;
       danmaku.seekConfirmed(engine.currentSnapshot.position);
       _commentWindowEnd = null;
       _ensureComments(engine.currentSnapshot.position);
+    } on TimeoutException {
+      timedOut = true;
+      readFailed();
     } on AppFailure catch (failure) {
-      if (current() && failure.kind != AppFailureKind.cancelled) {
-        auxiliaryMessage = '云端进度读取失败，本次从头播放';
-      }
+      if (failure.kind != AppFailureKind.cancelled) readFailed();
     } on PlayerFailure {
       if (current()) auxiliaryMessage = '云端续播定位失败，继续当前播放';
     } catch (_) {
-      if (current()) auxiliaryMessage = '云端进度读取失败，本次从头播放';
+      readFailed();
     } finally {
       if (identical(_cloudResumeCancellation, cancellation)) {
         final stillCurrent = current();
         _cloudResumeCancellation = null;
+        if (timedOut) cancellation.cancel();
         if (stillCurrent) {
           _reportProgress();
           if (media != null) unawaited(_saveProgress(report: false));
@@ -2543,6 +2756,7 @@ class PlaybackSession extends ChangeNotifier {
         snapshot.duration <= Duration.zero ||
         _resolving ||
         _cloudResumeCancellation != null ||
+        _unverifiedStart != null ||
         snapshot.isSeeking ||
         _epoch != sessionEpoch() ||
         _scope != accountScope()) {
@@ -2636,11 +2850,23 @@ class PlaybackSession extends ChangeNotifier {
     } else if (!previous.highEnergyProgressEnabled) {
       unawaited(ensureHighEnergy());
     }
-    if (!_settings.resumePlayback) _cancelCloudResume();
+    if (!_settings.resumePlayback && previous.resumePlayback) {
+      _cancelCloudResume(keepUnverified: true);
+    }
     final presentationChanged =
         !_commentsConfigured ||
         _commentPresentationSettings(previous) !=
             _commentPresentationSettings(_settings);
+    final wordsChanged = !listEquals(
+      previous.danmakuBlockedWords,
+      _settings.danmakuBlockedWords,
+    );
+    if (wordsChanged) {
+      _blockedWords = KeywordIndex.compile(
+        _settings.danmakuBlockedWords,
+        caseSensitive: true,
+      );
+    }
     final windowChanged =
         !_commentsConfigured ||
         previous.danmakuOffset != _settings.danmakuOffset ||
@@ -2653,10 +2879,7 @@ class PlaybackSession extends ChangeNotifier {
         previous.danmakuShowVip != _settings.danmakuShowVip ||
         previous.danmakuMinimumWeight != _settings.danmakuMinimumWeight ||
         previous.danmakuMaxPerSecond != _settings.danmakuMaxPerSecond ||
-        !listEquals(
-          previous.danmakuBlockedWords,
-          _settings.danmakuBlockedWords,
-        );
+        wordsChanged;
     _commentsConfigured = true;
     if (presentationChanged) {
       danmaku.configure(
@@ -2711,12 +2934,9 @@ class PlaybackSession extends ChangeNotifier {
           _applyVolume(_volumeMemory.volumeFor(_settings.defaultVolume)),
         );
       }
-      if (previous.subtitlesEnabled != _settings.subtitlesEnabled) {
-        unawaited(
-          selectSubtitle(
-            _settings.subtitlesEnabled && subtitleTracks.isNotEmpty ? 0 : -1,
-          ),
-        );
+      if (previous.subtitlePreference != _settings.subtitlePreference) {
+        _manualSubtitleKey = null;
+        unawaited(_applySubtitlePreference());
       }
       if (previous.autoSkipPgcIntroOutro != _settings.autoSkipPgcIntroOutro ||
           previous.sponsorBlockMode != _settings.sponsorBlockMode ||
@@ -2726,7 +2946,13 @@ class PlaybackSession extends ChangeNotifier {
         unawaited(_loadSponsorSegments());
       }
     }
-    if (previous.windowsHdrSwitch != _settings.windowsHdrSwitch ||
+    final resolutionChanged =
+        previous.superResolution != _settings.superResolution ||
+        previous.animeOnlySuperResolution != _settings.animeOnlySuperResolution;
+    if (resolutionChanged) _superResolutionOverride = null;
+    if (resolutionChanged ||
+        previous.frameInterpolation != _settings.frameInterpolation ||
+        previous.windowsHdrSwitch != _settings.windowsHdrSwitch ||
         !listEquals(previous.playbackRates, _settings.playbackRates)) {
       notifyListeners();
     }
@@ -2835,6 +3061,7 @@ class PlaybackSession extends ChangeNotifier {
     final sponsor = currentSponsor;
     if (sponsor == null ||
         !_isAutomaticSponsor(sponsor) ||
+        _cloudResumeCancellation != null ||
         _resolving ||
         media == null ||
         _skippedSponsors.contains(sponsor.id) ||
@@ -2879,11 +3106,12 @@ class PlaybackSession extends ChangeNotifier {
       return;
     }
     _skippedSponsors.add(segment.id);
-    _cancelCloudResume();
+    _cancelCloudResume(keepUnverified: true);
     _sponsorSeeking = true;
     try {
       await engine.seek(segment.end);
       if (_disposed || generation != _generation) return;
+      if (!_isAutomaticSponsor(segment)) _unverifiedStart = null;
       danmaku.seekConfirmed(engine.currentSnapshot.position);
       _commentWindowEnd = null;
       _ensureComments(engine.currentSnapshot.position);
@@ -3129,9 +3357,7 @@ class PlaybackSession extends ChangeNotifier {
               (!sentIds.contains(event.id) &&
                   _settings.danmakuMinimumWeight > 0 &&
                   event.weight < _settings.danmakuMinimumWeight) ||
-              _settings.danmakuBlockedWords.any(
-                (word) => word.isNotEmpty && event.text.contains(word),
-              )) {
+              _blockedWords?.matches(event.text) == true) {
             return false;
           }
           // Locally acknowledged sends have already passed the explicit
@@ -3171,15 +3397,14 @@ class PlaybackSession extends ChangeNotifier {
     VideoDetail video,
     VideoPart selected,
     RequestCancellation token,
+    Future<PlaybackMetadata>? openingMetadata,
   ) async {
     try {
       final List<SubtitleTrack> tracks;
       if (metadataRepository case final repository?) {
-        final metadata = await repository.metadata(
-          video,
-          selected,
-          cancellation: token,
-        );
+        final metadata =
+            await (openingMetadata ??
+                repository.metadata(video, selected, cancellation: token));
         if (!_acceptMetadata(generation, token)) return;
         chapters = normalizeChapters(
           metadata.chapters,
@@ -3204,17 +3429,13 @@ class PlaybackSession extends ChangeNotifier {
       }
       if (!_acceptMetadata(generation, token)) return;
       subtitleTracks = tracks;
-      final preference = _subtitlePreference;
       _notify();
-      if (preference == null &&
-          (_settings.subtitlesEnabled || _audioOnly) &&
-          tracks.isNotEmpty) {
-        // Listening lyrics may be enabled independently of video subtitles.
-        // An explicit track choice/close still updates the shared preference.
-        await _selectSubtitle(0, remember: _settings.subtitlesEnabled);
-      } else if (preference != null) {
+      final manualKey = _manualSubtitleKey;
+      if (manualKey == null) {
+        await _applySubtitlePreference();
+      } else {
         final index = tracks.indexWhere(
-          (track) => track.preferenceKey == preference,
+          (track) => track.preferenceKey == manualKey,
         );
         if (index >= 0) await selectSubtitle(index);
       }
@@ -3306,6 +3527,58 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
+  Future<void> _applySubtitlePreference() async {
+    final tracks = subtitleTracks;
+    if (tracks.isEmpty) return;
+    final preference = _settings.subtitlePreference;
+    // Listening lyrics can be enabled independently of video subtitles.
+    if (preference == SubtitlePreference.off) {
+      if (_audioOnly || selectedSubtitle >= 0) {
+        await _selectSubtitle(_audioOnly ? 0 : -1, remember: false);
+      }
+      return;
+    }
+
+    // Keep server order, preferring the active voice within each group.
+    final language = _voice.subtitleLanguage;
+    final linked = language.isEmpty
+        ? -1
+        : tracks.indexWhere((track) => track.languageCode == language);
+    var index = linked >= 0 && !tracks[linked].isAi
+        ? linked
+        : tracks.indexWhere((track) => !track.isAi);
+    if (index < 0 && preference == SubtitlePreference.preferNonAi) {
+      index = linked >= 0 ? linked : 0;
+    } else if (index < 0 && preference == SubtitlePreference.allowAiWhenMuted) {
+      final source = _generation;
+      final token = _sourceCancellation;
+      // Two reads can finish out of order even if the policy is the same
+      // again and neither has selected a track yet.
+      final selection = ++_subtitleGeneration;
+      final muted = await _isMutedForSubtitles();
+      if (token == null ||
+          !_acceptMetadata(source, token) ||
+          selection != _subtitleGeneration ||
+          preference != _settings.subtitlePreference) {
+        return;
+      }
+      if (muted) index = linked >= 0 ? linked : 0;
+    }
+    if (index != selectedSubtitle || subtitleLoading) {
+      await _selectSubtitle(index, remember: false);
+    }
+  }
+
+  Future<bool> _isMutedForSubtitles() async {
+    if (temporarilyMuted || _tabMuted || commandVolume == 0) return true;
+    try {
+      return await readSystemVolume?.call() == 0;
+    } on Exception {
+      // Unknown system volume is not evidence of mute.
+      return false;
+    }
+  }
+
   Future<void> selectSubtitle(int index) => _selectSubtitle(index);
 
   Future<void> _selectSubtitle(int index, {bool remember = true}) async {
@@ -3317,7 +3590,7 @@ class PlaybackSession extends ChangeNotifier {
     _subtitleCancellation?.cancel();
     selectedSubtitle = index;
     if (remember) {
-      _subtitlePreference = index >= 0 && index < subtitleTracks.length
+      _manualSubtitleKey = index >= 0 && index < subtitleTracks.length
           ? subtitleTracks[index].preferenceKey
           : '__off__';
     }
@@ -3445,7 +3718,7 @@ class PlaybackSession extends ChangeNotifier {
         await _saveProgress();
       } on PlayerFailure catch (failure) {
         if (generation == _generation && !_disposed) {
-          error = failure.message;
+          _setCommandError(failure);
           _notify();
         }
       }
@@ -3643,19 +3916,24 @@ class PlaybackSession extends ChangeNotifier {
       _automaticRepeat = null;
       _desiredPlaying = false;
     }
-    _cancelCloudResume();
+    _cancelCloudResume(keepUnverified: _awaitingOpen != generation);
     if (_awaitingOpen == generation) {
       _openingPosition = target;
       return;
     }
+    var confirmed = false;
     try {
-      await _command(() => engine.seek(target));
+      await _command(() async {
+        await engine.seek(target);
+        confirmed = true;
+      });
     } finally {
       if (generation == _generation && revision == _seekRevision) {
         _seekTarget = null;
       }
     }
-    if (_disposed ||
+    if (!confirmed ||
+        _disposed ||
         _closing ||
         generation != _generation ||
         revision != _seekRevision ||
@@ -3663,6 +3941,7 @@ class PlaybackSession extends ChangeNotifier {
         engine.currentSnapshot.phase == PlaybackPhase.failed) {
       return;
     }
+    _unverifiedStart = null;
     danmaku.seekConfirmed(engine.currentSnapshot.position);
     _commentWindowEnd = null;
     _ensureComments(engine.currentSnapshot.position);
@@ -3963,7 +4242,7 @@ class PlaybackSession extends ChangeNotifier {
       await action();
     } on PlayerFailure catch (failure) {
       if (generation == _generation && !_disposed) {
-        error = failure.message;
+        _setCommandError(failure);
         _notify();
       }
     }
@@ -4162,10 +4441,12 @@ class PlaybackSession extends ChangeNotifier {
         ? const PlaybackVoice.original()
         : voiceTracks.where((track) => track.key == voice.key).firstOrNull;
     if (option == null || (option.key == _voice.key && media != null)) return;
-    if (_subtitlePreference != '__off__' &&
-        (_subtitlePreference != null || _settings.subtitlesEnabled) &&
+    if (_manualSubtitleKey != null &&
+        _manualSubtitleKey != '__off__' &&
         option.subtitleLanguage.isNotEmpty) {
-      _subtitlePreference = option.subtitleLanguage;
+      _manualSubtitleKey = _settings.subtitlesEnabled
+          ? null
+          : option.subtitleLanguage;
     }
     await _open(
       video,
@@ -4253,7 +4534,7 @@ class PlaybackSession extends ChangeNotifier {
     _temporaryRateOriginal = null;
     _temporaryRateGeneration = null;
     _temporaryRateRevision++;
-    _subtitlePreference = null;
+    _manualSubtitleKey = null;
     _voice = const PlaybackVoice.original();
     _voices = const [];
     subtitleLoading = false;

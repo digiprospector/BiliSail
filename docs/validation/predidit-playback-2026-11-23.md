@@ -52,3 +52,19 @@ Android 在 `renderedTexture` 和 `directTexture` 两种输出模式下各运行
 以 SHA-256 核对 Predidit 0.6.8 macOS 归档及 `1.3.0+9` Intel DMG。归档的 libmpv x86_64 切片导出渲染和弱客户端符号。DMG 中的 Native Assets 清单包含 `macos_x64` 的 19 个 media_kit 条目，主程序、播放器和相关 framework 共 35 个 Mach-O 均含 x86_64，`@rpath` 引用的 framework 均已打包。[预览版安装包](https://github.com/CKopoer/BiliSail/releases/tag/v1.3.0%2B9)
 
 Apple 受控回归模拟硬件纹理初始化失败，验证软件纹理收到渲染任务、通知首帧并正常释放。对 macOS Swift 渲染器使用真实 mpv C 头文件做类型检查，并用图形 API 替身复验初始化失败后的资源释放及失败帧后的恢复。Windows 格式、静态分析、打包边界检查和四个独立包的 1,510 项测试通过，播放器另有 7 项按环境条件跳过。根应用共 6,013 项通过，评论页 `video_comments_controller_test.dart` 两项查找不到预期控件而失败，另有 14 项跳过。真实 Intel macOS 构建和播放仍待验证。可在 Intel Mac 运行[原生播放回归](../../integration_test/native_video_readiness_test.dart)，再用普通在线 DASH 验证 HTTPS、音频与画面。
+
+## Android 直播中途切换画幅（2026-12-28）
+
+主播开始或结束 PK 时，合流可能在同一路直播里改变画幅。当前锁定的 [AndroidVideoController](https://github.com/CKopoer/media-kit/blob/679e6c07ae560a1cafde48f1a671de99b29d3891/media_kit_video/lib/src/video_controller/android_video_controller/real.dart#L48-L129) 会调整纹理尺寸，但复用 Surface 时 `wid` 不变，监听器不会同步 mpv 的 `android-surface-size`。[mpv 的 Android 输出](https://github.com/mpv-player/mpv/blob/c3ac7f39514c7f45bc38a18e66887240539ee33c/video/out/android_common.c#L84-L102) 优先使用这项显式尺寸。
+
+[视频输出层](../../packages/bili_player/lib/src/media_kit_video_output.dart) 在确认直播使用 Android `gpu` 输出时核对一次，之后跟随解码器报告的显示宽高。仅在尺寸不匹配时更新 mpv，保留原直播连接、Surface 和播放意图。点播、解码直出、HDR、`gpu-next` 和实验性视口缩放沿用各自的处理。
+
+[尺寸回归测试](../../packages/bili_player/test/native_video_surface_test.dart) 覆盖横竖屏往返、合流期间进房、重复和无效尺寸。在 Windows 的 Flutter 测试环境中模拟固定 Surface 句柄和 mpv 属性，输入 720×1280 → 1280×720 → 720×1280。修复前第二阶段仍使用 720×1280，修复后三个阶段的纹理和 mpv 尺寸一致。反向切换、同画幅变分辨率和快速连续切换也已核对。Android 真机仍需分别从 PK 前和 PK 中进房，观察切换时的人物比例、黑边和音频连续性。
+
+## macOS 重开后无法播放（2026-12-29）
+
+[#287](https://github.com/CKopoer/BiliSail/issues/287) 的 Intel iMac 使用 macOS 13.7.8 和 BiliSail 1.3.4+7。[日志](https://github.com/CKopoer/BiliSail/issues/287#issuecomment-8173426878)中一次正常启动能用 VideoToolbox 解码 1080p 视频。退出约 4 秒后应用重启，正片在约 50 毫秒时报告 `file/missingFile`、`stream/openFailed`，35 秒后等待轨道超时。四个进程共 32 次出现相同类型的错误，涉及正片、预览和直播。日志未记录临时目录、路径或系统错误码，无法确定这台设备上文件缺失的具体原因。
+
+旧版即便只打开一个地址也要写临时列表。在 Windows 用回环 HTTP 服务模拟列表改名失败，mpv 报告无法加载播放列表，未触发 `START_FILE`，服务端收到 0 个请求。改用 [media-kit d4c90bc4](https://github.com/CKopoer/media-kit/commit/d4c90bc45b59369a98f9c42cf73a69e12a8b7efb) 后，原生后端对单项直接执行 `loadfile … append`，再设置原播放索引。DASH 的两轨仍组成一个 EDL 条目，保留请求头和起播位置。含 Android 文件描述符的列表继续逐项加载，其他多项列表沿用 `loadlist`。mpv 拒绝加载命令时，`open` 立即返回错误。
+
+[原生回归](https://github.com/CKopoer/media-kit/blob/d4c90bc45b59369a98f9c42cf73a69e12a8b7efb/media_kit/test/src/player/native/core/native_player_lifecycle_test.dart)在 Windows x64 和 WSL Ubuntu 22.04 x64 上验证了临时目录不可用时的单项同步与异步打开、暂停起播和继续播放。多项列表在可用目录中保留原索引，模拟改名失败时立即返回命令错误。Windows 另验证了自动与软件解码、预览缓冲、延迟分轨、换源及中断。跨平台[首帧测试](../../integration_test/native_video_readiness_test.dart)和 [Apple 播放探针](../../tool/validation/apple_joc_playback.dart)在准备好样片后，仅在打开媒体时禁止访问 Dart 系统临时目录。原报告设备仍需在重启系统后连续退出并重开应用验证。

@@ -38,6 +38,7 @@ import '../core/platform/window_service.dart';
 import '../core/platform/app_icon_service.dart';
 import '../core/platform/audio_service_media_controls.dart';
 import '../core/platform/system_media_controls.dart';
+import '../core/platform/system_media_volume.dart';
 import '../core/platform/detached_playback_window.dart';
 import '../core/platform/file_access_service.dart';
 import '../core/platform/app_update_platform.dart';
@@ -140,6 +141,8 @@ import '../features/pgc/data/api_pgc_follow_repository.dart';
 import '../features/pgc/data/api_pgc_repository.dart';
 import '../features/pgc/data/local_pgc_resume_repository.dart';
 import '../features/pgc/application/pgc_danmaku_controller.dart';
+import '../features/playback/application/danmaku_interaction_controller.dart';
+import '../features/playback/data/api_danmaku_interaction_repository.dart';
 import '../features/pgc/data/api_pgc_danmaku_repository.dart';
 import '../features/live/application/live_danmaku_controller.dart';
 import '../features/live/data/api_live_danmaku_repository.dart';
@@ -288,12 +291,14 @@ class AppDependencies {
     WindowService? windowOverride,
     CoreDiagnosticLog? coreLog,
   }) async {
+    coreLog?.startupStage(StartupStage.dependenciesStarted);
     initializePlayerBackend();
     final window = windowOverride ?? WindowService();
     await window.initialize();
     final database = databaseOverride ?? await AppDatabase.open();
     await database.readSetting('schema_probe');
     coreLog ??= await CoreDiagnosticLog.create();
+    coreLog?.startupStage(StartupStage.databaseReady);
     final requests = ApiRequests(diagnostics: coreLog);
     final images = AppImageCache(
       ImageByteCache(
@@ -341,6 +346,7 @@ class AppDependencies {
     final playbackLog = await PlaybackDiagnosticLog.create();
     final device = Platform.isAndroid ? AndroidDevice() : null;
     await device?.initialize();
+    if (device != null) coreLog?.startupStage(StartupStage.deviceChecked);
     final profile = device?.value;
     final television =
         profile != null && (profile.leanback || profile.television);
@@ -472,12 +478,14 @@ class AppDependencies {
       ),
     );
     SystemMediaControls? systemMedia;
+    coreLog?.startupStage(StartupStage.mediaControlsStarted);
     try {
       systemMedia = await createSystemMediaControls();
     } catch (_) {
       reportSystemMediaFailure();
     }
     final audioFocus = await PlaybackAudioFocus.mobile();
+    coreLog?.startupStage(StartupStage.mediaControlsFinished);
     final playback = PlaybackManager(
       systemMediaControls: systemMedia,
       createSession: (sleepTimer) {
@@ -498,6 +506,9 @@ class AppDependencies {
         late final PlaybackSession playbackSession;
         return playbackSession = PlaybackSession(
           audioFocus: audioFocus,
+          readSystemVolume: SystemMediaVolume.isSupported
+              ? const SystemMediaVolume().read
+              : null,
           cardPreviews: Platform.isWindows ? cardPreviews : null,
           sleepTimer: sleepTimer,
           rateMemory: playbackRateMemory,
@@ -580,6 +591,7 @@ class AppDependencies {
         }
       },
     );
+    coreLog?.startupStage(StartupStage.downloadsStarted);
     await downloads.initialize();
     var downloadAccount = (session.accountScope, requests.sessionEpoch);
     final downloadAccountSubscription = session.changes.listen((_) {
@@ -783,6 +795,13 @@ class AppDependencies {
             latestEpisode: library.latestPgcEpisode,
             latestCourseEpisode: (scope, ids) =>
                 library.latestPgcEpisode(scope, ids, course: true),
+          ),
+        ),
+        danmakuInteractionRepositoryProvider.overrideWithValue(
+          ApiDanmakuInteractionRepository(
+            VideoActionsClient(api),
+            requests,
+            () => session.current.isSignedIn,
           ),
         ),
         pgcDanmakuRepositoryProvider.overrideWithValue(

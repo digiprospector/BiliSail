@@ -9,8 +9,11 @@ import 'package:bilisail/features/live/application/live_controller.dart';
 import 'package:bilisail/features/live/domain/live_chat_repository.dart';
 import 'package:bilisail/features/live/domain/live_repository.dart';
 import 'package:bilisail/features/live/domain/live_room.dart';
+import 'package:bilisail/features/settings/application/settings_controller.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/memory_settings_repository.dart';
 
 const requested = RoomId('12'), canonical = RoomId('12345');
 var now = DateTime.utc(2026, 10, 5, 12);
@@ -35,6 +38,9 @@ void main() {
     auth = _Auth();
     container = ProviderContainer(
       overrides: [
+        settingsRepositoryProvider.overrideWithValue(
+          MemorySettingsRepository(),
+        ),
         liveRepositoryProvider.overrideWithValue(repository),
         liveChatRepositoryProvider.overrideWithValue(repository),
         authRepositoryProvider.overrideWithValue(auth),
@@ -168,19 +174,119 @@ void main() {
     expect(state().superChats, same(previous.superChats));
   });
 
+  test(
+    'retained SC survives reactivation and refresh but respects deletions',
+    () async {
+      final settings = container.read(settingsControllerProvider.notifier);
+      await settings.setKeepLiveSuperChats(true);
+      final first = sc('first'), second = sc('second');
+      repository.events.add([LiveSuperChatReceived(first)]);
+      now = now.add(const Duration(minutes: 2));
+      repository.events.add([LiveSuperChatReceived(second)]);
+      controller.setActive(false);
+      controller.setActive(true);
+      await Future<void>.delayed(Duration.zero);
+      await controller.load();
+      expect(state().superChats.map((m) => m.id), ['first', 'second']);
+      expect(state().activeSuperChats, isEmpty);
+
+      final pending = Completer<List<LiveSuperChatMessage>>();
+      repository.pendingSc = pending;
+      final refresh = controller.refreshSuperChats();
+      repository.events.add([
+        LiveSuperChatDeleted(['first']),
+        LiveSuperChatReceived(sc('recent')),
+      ]);
+      pending.complete([first, second]);
+      await refresh;
+      expect(state().superChats.map((m) => m.id), ['second', 'recent']);
+      expect(state().activeSuperChats.single.id, 'recent');
+      await settings.setKeepLiveSuperChats(false);
+      expect(state().superChats.single.id, 'recent');
+    },
+  );
+
+  test('retained SC merges snapshots by ID and evicts oldest first', () async {
+    await container
+        .read(settingsControllerProvider.notifier)
+        .setKeepLiveSuperChats(true);
+    repository.events.add([
+      for (var i = 0; i < 100; i++) LiveSuperChatReceived(sc('$i')),
+    ]);
+    now = now.add(const Duration(minutes: 2));
+    repository.pendingSc = Completer<List<LiveSuperChatMessage>>()
+      ..complete([sc('1'), sc('100')]);
+    await controller.refreshSuperChats();
+    expect(state().superChats, hasLength(100));
+    expect(state().superChats.first.id, '1');
+    expect(state().superChats.last.id, '100');
+    repository.events.add([LiveSuperChatReceived(sc('101'))]);
+    expect(state().superChats, hasLength(100));
+    expect(state().superChats.first.id, '2');
+    expect(state().superChats.last.id, '101');
+
+    final pending = Completer<List<LiveSuperChatMessage>>();
+    repository.pendingSc = pending;
+    final refresh = controller.refreshSuperChats();
+    repository.events.add([LiveSuperChatReceived(sc('latest'))]);
+    pending.complete(List.generate(100, (i) => sc('snapshot-$i')));
+    await refresh;
+    expect(state().superChats, hasLength(100));
+    expect(state().superChats.last.id, 'latest');
+  });
+
+  LiveSuperChatMessage timed(String id, int seconds) => LiveSuperChatMessage(
+    id: id,
+    userName: '观众',
+    text: 'SC',
+    price: 30,
+    expiresAt: now.add(Duration(seconds: seconds)),
+  );
+
+  testWidgets('retention expires only active SC at each deadline', (
+    tester,
+  ) async {
+    controller.setActive(false);
+    // The settings write queue was created outside the fake timer zone.
+    await tester.runAsync(
+      () => container
+          .read(settingsControllerProvider.notifier)
+          .setKeepLiveSuperChats(true),
+    );
+    controller.setActive(true);
+    await tester.pump();
+    final expired = timed('expired', -1);
+    final first = timed('first', 2);
+    repository.events.add([
+      LiveSuperChatReceived(expired),
+      LiveSuperChatReceived(first),
+      LiveSuperChatReceived(timed('last', 5)),
+    ]);
+    final history = state().superChats;
+    expect(history.map((m) => m.id), ['expired', 'first', 'last']);
+    expect(state().activeSuperChats.map((m) => m.id), ['first', 'last']);
+    now = now.add(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 2));
+    expect(state().superChats, same(history));
+    expect(state().activeSuperChats.single.id, 'last');
+    now = now.add(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 3));
+    expect(state().superChats, same(history));
+    expect(state().activeSuperChats, isEmpty);
+    repository.pendingSc = Completer<List<LiveSuperChatMessage>>()
+      ..complete([expired, first]);
+    await controller.refreshSuperChats();
+    expect(state().superChats, same(history));
+    expect(state().activeSuperChats, isEmpty);
+    controller.setActive(false);
+  });
+
   testWidgets('unchanged expiry keeps its timer and earlier SC reschedules it', (
     tester,
   ) async {
     controller.setActive(false);
     controller.setActive(true);
     await tester.pump();
-    LiveSuperChatMessage timed(String id, int seconds) => LiveSuperChatMessage(
-      id: id,
-      userName: '观众',
-      text: 'SC',
-      price: 30,
-      expiresAt: now.add(Duration(seconds: seconds)),
-    );
     var timers = 0;
     runZoned(
       () {
@@ -448,6 +554,10 @@ void main() {
   test(
     'hidden and old epoch events never mutate chat or publish danmaku',
     () async {
+      await container
+          .read(settingsControllerProvider.notifier)
+          .setKeepLiveSuperChats(true);
+      repository.events.add([LiveSuperChatReceived(sc('previous-account'))]);
       final screen = <LiveChatMessage>[];
       final sub = controller.receivedDanmaku.listen(screen.addAll);
       controller.setActive(false);
@@ -460,9 +570,11 @@ void main() {
       repository.events.add([LiveChatReceived(chat('old'))]);
       expect(screen, isEmpty);
       expect(state().messages, isEmpty);
+      expect(state().superChats.single.id, 'previous-account');
       auth.events.add(const AuthState(status: AuthStatus.signedIn));
       await Future<void>.delayed(Duration.zero);
       expect(state().messages, isEmpty);
+      expect(state().superChats, isEmpty);
       await sub.cancel();
     },
   );
