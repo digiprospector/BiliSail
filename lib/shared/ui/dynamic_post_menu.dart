@@ -179,6 +179,11 @@ class DynamicPostMenu extends ConsumerWidget {
                   if (message != null) showAppNotice(context, message);
                 }
               }),
+            if (video != null && video.id.isValid)
+              item('复制 BV 号', Icons.copy_outlined, () async {
+                final message = await copyBvidToClipboard(video.id);
+                if (context.mounted) showAppNotice(context, message);
+              }),
             if (!current.unavailable &&
                 current.authorId != null &&
                 const {11, 12, 17}.contains(current.commentTarget?.type.value))

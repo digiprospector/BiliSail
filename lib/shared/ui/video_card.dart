@@ -30,7 +30,6 @@ import 'card_hover_preview.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:flutter/services.dart';
 
 import '../../domain/video.dart';
 
@@ -226,11 +225,23 @@ final class _VideoCardState extends State<VideoCard> {
   VideoCardMenu? get _menu {
     final menu = widget.menu;
     final interactions = _interactions;
-    if (interactions is! VideoCardWatchLaterToggle ||
-        !widget.showWatchLaterButton ||
-        !widget.video.id.isValid ||
-        menu?.actions.contains(VideoCardMenuAction.removeWatchLater) == true) {
-      return menu;
+    final canToggleWatchLater =
+        interactions is VideoCardWatchLaterToggle &&
+        widget.showWatchLaterButton &&
+        widget.video.id.isValid &&
+        menu?.actions.contains(VideoCardMenuAction.removeWatchLater) != true;
+    if (!canToggleWatchLater) {
+      if (menu == null ||
+          menu.actions.isEmpty ||
+          !widget.video.id.isValid ||
+          menu.actions.contains(VideoCardMenuAction.copyBvid)) {
+        return menu;
+      }
+      return VideoCardMenu(
+        actions: _insertCopyBvid(menu.actions),
+        busy: menu.busy,
+        onSelected: menu.onSelected,
+      );
     }
     final action = interactions.isAdded(widget.video.id)
         ? VideoCardMenuAction.cancelWatchLater
@@ -249,19 +260,34 @@ final class _VideoCardState extends State<VideoCard> {
         actions.add(existing);
       }
     }
-    if (!inserted) {
-      actions.add(action);
-      // 自动补充稍后再看的卡片（如视频动态）同步在下方提供复制 BV 号。
-      if (!actions.contains(VideoCardMenuAction.copyBvid)) {
-        actions.add(VideoCardMenuAction.copyBvid);
-      }
-    }
+    if (!inserted) actions.add(action);
     return VideoCardMenu(
-      actions: actions,
+      actions: _insertCopyBvid(actions),
       busy:
           menu?.busy == true || interactions.isWatchLaterBusy(widget.video.id),
       onSelected: menu?.onSelected,
     );
+  }
+
+  /// 在“稍后再看 / 取消稍后再看”下方插入“复制 BV 号”，不存在时追加到末尾。
+  static List<VideoCardMenuAction> _insertCopyBvid(
+    List<VideoCardMenuAction> actions,
+  ) {
+    if (actions.contains(VideoCardMenuAction.copyBvid)) return actions;
+    final result = <VideoCardMenuAction>[];
+    var inserted = false;
+    for (final action in actions) {
+      result.add(action);
+      if (!inserted &&
+          (action == VideoCardMenuAction.watchLater ||
+              action == VideoCardMenuAction.cancelWatchLater ||
+              action == VideoCardMenuAction.removeWatchLater)) {
+        result.add(VideoCardMenuAction.copyBvid);
+        inserted = true;
+      }
+    }
+    if (!inserted) result.add(VideoCardMenuAction.copyBvid);
+    return result;
   }
 
   bool get _canShowMenu => switch (_menu) {
@@ -804,17 +830,7 @@ final class _VideoCardState extends State<VideoCard> {
     if (!id.isValid || !WorkspaceActivity.isActive(context)) return;
     final generation = _addGeneration;
     final interactions = _interactions;
-    var message = '已复制 BV 号';
-    try {
-      await Clipboard.setData(ClipboardData(text: id.value))
-          .timeout(const Duration(seconds: 3));
-    } on PlatformException {
-      message = '复制失败，请重试';
-    } on MissingPluginException {
-      message = '复制失败，请重试';
-    } on TimeoutException {
-      message = '复制失败，请重试';
-    }
+    final message = await copyBvidToClipboard(id);
     if (!mounted ||
         generation != _addGeneration ||
         interactions != _interactions ||

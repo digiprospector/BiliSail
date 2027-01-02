@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/presentation/workspace_activity.dart';
 import '../../domain/video.dart';
@@ -47,6 +50,23 @@ Future<T?> showVideoCardMenuSheet<T>(
   );
 }
 
+enum _WatchLaterSheetAction { toggleWatchLater, copyBvid }
+
+/// 复制视频 BV 号到剪贴板，返回用于通知用户的提示文案。
+Future<String> copyBvidToClipboard(VideoId id) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: id.value))
+        .timeout(const Duration(seconds: 3));
+    return '已复制 BV 号';
+  } on PlatformException {
+    return '复制失败，请重试';
+  } on MissingPluginException {
+    return '复制失败，请重试';
+  } on TimeoutException {
+    return '复制失败，请重试';
+  }
+}
+
 /// Horizontal cards share the narrow-screen watch-later menu with grid cards.
 Future<void> showVideoCardWatchLaterMenu(
   BuildContext context,
@@ -77,17 +97,23 @@ Future<void> showVideoCardWatchLaterMenu(
   final removing = toggle.isAdded(id);
   final selected = await showVideoCardMenuSheet(context, [
     (
-      value: true,
+      value: _WatchLaterSheetAction.toggleWatchLater,
       icon: Icons.watch_later_outlined,
       label: removing ? '取消稍后再看' : '稍后再看',
     ),
+    (
+      value: _WatchLaterSheetAction.copyBvid,
+      icon: Icons.copy_outlined,
+      label: '复制 BV 号',
+    ),
   ]);
-  if (selected != true ||
-      !context.mounted ||
-      !current() ||
-      removing != toggle.isAdded(id)) {
+  if (selected == null || !context.mounted || !current()) return;
+  if (selected == _WatchLaterSheetAction.copyBvid) {
+    final message = await copyBvidToClipboard(id);
+    if (context.mounted && current()) scope.onNotice(context, message);
     return;
   }
+  if (removing != toggle.isAdded(id)) return;
   final result = removing
       ? await toggle.removeWatchLater(id)
       : await toggle.addWatchLater(id);

@@ -128,6 +128,11 @@ void main() {
     );
     await tester.longPress(find.text(_video.title));
     await tester.pumpAndSettle();
+    expect(find.text('复制 BV 号'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('复制 BV 号')).dy,
+      greaterThan(tester.getTopLeft(find.text('取消稍后再看')).dy),
+    );
     await tester.tap(find.text('取消稍后再看'));
     await tester.pumpAndSettle();
     expect(operations.removals, 1);
@@ -792,10 +797,21 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(_button, findsNWidgets(2));
+      await tester.tap(_button.first);
+      await tester.pumpAndSettle();
+      expect(find.text('取消稍后再看'), findsOneWidget);
+      expect(find.text('复制 BV 号'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('复制 BV 号')).dy,
+        greaterThan(tester.getTopLeft(find.text('取消稍后再看')).dy),
+      );
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
       await tester.tap(_button.last);
       await tester.pumpAndSettle();
       expect(find.text('取消稍后再看'), findsOneWidget);
       expect(find.text('不感兴趣'), findsNothing);
+      expect(find.text('复制 BV 号'), findsNothing);
       await tester.tap(find.text('取消稍后再看'));
       await tester.pumpAndSettle();
       expect(repository.removed?.aid, '43');
